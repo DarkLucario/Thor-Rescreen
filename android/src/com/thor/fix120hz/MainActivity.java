@@ -129,6 +129,8 @@ public class MainActivity extends Activity {
     private int dimLevel = 15;
     private String savedSysBrightness = null;
     private String savedSysBrightMode = null;
+    private String savedPanel0 = null;
+    private String savedPanel1 = null;
     private TextView statusText;
     private int[] stockCurves;
     private int[] topStockCurves;
@@ -383,11 +385,12 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (isFinishing() && dimBox != null && dimBox.isChecked() && savedSysBrightness != null) {
             String mode = savedSysBrightMode != null ? savedSysBrightMode : "0";
-            RescreenService.execRootAsync(
-                "settings put system screen_brightness_mode " + mode +
-                "; settings put system screen_brightness " + savedSysBrightness,
-                null
-            );
+            StringBuilder restore = new StringBuilder();
+            restore.append("settings put system screen_brightness_mode ").append(mode)
+                   .append("; settings put system screen_brightness ").append(savedSysBrightness);
+            if (savedPanel0 != null) restore.append("; echo ").append(savedPanel0).append(" > /sys/class/backlight/panel0-backlight/brightness");
+            if (savedPanel1 != null) restore.append("; echo ").append(savedPanel1).append(" > /sys/class/backlight/panel1-backlight/brightness");
+            RescreenService.execRootAsync(restore.toString(), null);
         }
         super.onDestroy();
     }
@@ -396,22 +399,29 @@ public class MainActivity extends Activity {
         if (enable) {
             if (savedSysBrightness == null) {
                 new Thread(() -> {
-                    String br = "151";
-                    String md = "0";
+                    String br = "151", md = "0", p0 = "2417", p1 = "1502";
                     try {
                         Process p = new ProcessBuilder("su", "-c",
-                            "settings get system screen_brightness; settings get system screen_brightness_mode"
+                            "settings get system screen_brightness; settings get system screen_brightness_mode; "
+                            + "cat /sys/class/backlight/panel0-backlight/brightness 2>/dev/null; "
+                            + "cat /sys/class/backlight/panel1-backlight/brightness 2>/dev/null"
                         ).start();
                         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                             String l1 = r.readLine();
                             String l2 = r.readLine();
+                            String l3 = r.readLine();
+                            String l4 = r.readLine();
                             if (l1 != null && !l1.trim().isEmpty() && !"null".equals(l1.trim())) br = l1.trim();
                             if (l2 != null && !l2.trim().isEmpty() && !"null".equals(l2.trim())) md = l2.trim();
+                            if (l3 != null && !l3.trim().isEmpty()) p0 = l3.trim();
+                            if (l4 != null && !l4.trim().isEmpty()) p1 = l4.trim();
                         }
                         p.waitFor();
                     } catch (Exception ignored) {}
                     savedSysBrightness = br;
                     savedSysBrightMode = md;
+                    savedPanel0 = p0;
+                    savedPanel1 = p1;
                     runOnUiThread(this::applyDimBrightness);
                 }).start();
             } else {
@@ -420,23 +430,36 @@ public class MainActivity extends Activity {
         } else if (savedSysBrightness != null) {
             String br = savedSysBrightness;
             String md = savedSysBrightMode != null ? savedSysBrightMode : "0";
+            String p0 = savedPanel0;
+            String p1 = savedPanel1;
             savedSysBrightness = null;
             savedSysBrightMode = null;
+            savedPanel0 = null;
+            savedPanel1 = null;
+            StringBuilder restore = new StringBuilder();
+            restore.append("settings put system screen_brightness_mode ").append(md)
+                   .append("; settings put system screen_brightness ").append(br);
+            if (p0 != null) restore.append("; echo ").append(p0).append(" > /sys/class/backlight/panel0-backlight/brightness");
+            if (p1 != null) restore.append("; echo ").append(p1).append(" > /sys/class/backlight/panel1-backlight/brightness");
             RescreenService.execRootAsync(
-                "settings put system screen_brightness_mode " + md +
-                "; settings put system screen_brightness " + br,
+                restore.toString(),
                 err -> runOnUiThread(() -> statusText.setText(
-                    err == null ? ("Dim Mode OFF (restored brightness " + br + ")") : ("Error: " + err)
+                    err == null ? ("Dim Mode OFF (restored both displays)") : ("Error: " + err)
                 ))
             );
         }
     }
 
     private void applyDimBrightness() {
+        int hw = Math.max(16, Math.min(4095, Math.round((dimLevel / 255.0f) * 4095.0f)));
+        String cmd = "settings put system screen_brightness_mode 0; "
+            + "settings put system screen_brightness " + dimLevel + "; "
+            + "echo " + hw + " > /sys/class/backlight/panel0-backlight/brightness 2>/dev/null; "
+            + "echo " + hw + " > /sys/class/backlight/panel1-backlight/brightness 2>/dev/null";
         RescreenService.execRootAsync(
-            "settings put system screen_brightness_mode 0; settings put system screen_brightness " + dimLevel,
+            cmd,
             err -> runOnUiThread(() -> statusText.setText(
-                err == null ? ("Dim Mode ON (level " + dimLevel + "/255)") : ("Error: " + err)
+                err == null ? ("Dim Mode ON (both displays: " + dimLevel + "/255)") : ("Error: " + err)
             ))
         );
     }
