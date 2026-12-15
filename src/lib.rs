@@ -57,6 +57,22 @@ mod tests {
     }
 
     #[test]
+    fn saved_scripts_work_line_by_line_and_reload() {
+        let p = gamma::TuneParams::default();
+        let (r, g, b) = gamma::generate_curves(p);
+        let sh = gamma::build_sh_script(dsi::TX_CMD_PATH, &gamma::build_120hz_init_cmds(&r, &g, &b));
+        let suffix = format!("\" > {}", dsi::TX_CMD_PATH);
+        assert!(sh.lines().skip(1).all(|l| l.starts_with("echo \"0x") && l.ends_with(&suffix)));
+        assert!(!sh.contains('$'));
+        assert_eq!(gamma::parse_sh_curves(&sh).unwrap(), (r, g, b));
+
+        let (r, g, b) = gamma::generate_icna_curves(gamma::TuneParams::default());
+        let sh = gamma::build_sh_script(dsi::TOP_TX_CMD_PATH, &gamma::build_icna_gamma_cmds(&r, &g, &b));
+        assert!(!sh.contains('$'));
+        assert_eq!(gamma::parse_top_sh_curves(&sh).unwrap(), (r, g, b));
+    }
+
+    #[test]
     fn malformed_shell_profiles_are_rejected() {
         assert!(gamma::parse_sh_curves("#!/system/bin/sh\necho not-a-packet\n").is_err());
         assert!(gamma::parse_top_sh_curves("#!/system/bin/sh\necho not-a-packet\n").is_err());

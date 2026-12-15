@@ -1,13 +1,34 @@
 # Thor Rescreen - Oled Panel Controller
 Top Panel (ICNA3520) Bottom Panel (CH13726A)
 
-![Version](https://img.shields.io/badge/version-0.4-blue)
+![Version](https://img.shields.io/badge/version-0.5-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 > This project was developed with AI assistance. Review results before relying on them, and report problems on the Issue Tracker.
 
 Thor Rescreen — Summary
 
-Thor Rescreen (com.thor.fix120hz) is a pure-Rust (std + JNI) Android display gamma tuner for the AYN Thor's Top (ICNA3520 / DSI-1) and Bottom (CH13726A / DSI-2) AMOLED panels, with full touch and controller/D-pad support. The Live Editor requires root access, the script method does not.
+Thor Rescreen (com.thor.fix120hz) is a pure-Rust (std + JNI) Android display gamma tuner for the AYN Thor's Top (ICNA3520 / DSI-1) and Bottom (CH13726A / DSI-2) AMOLED panels, with full touch and controller/D-pad support. Rooted devices use `su`. Non-rooted devices use the firmware's **Run Script as Root** option for every function (see below).
+
+## Non-root mode (Run Script as Root)
+
+AYN firmware includes **Settings → Thor settings → Run script as Root**, which runs a chosen `.sh` file as root on a non-rooted Thor. On first launch the app checks for `su`; if none is found it turns on **Non-root mode (use Run Script as Root)**. If root is removed later, the app switches to this mode by itself the next time it opens. You can toggle it at any time.
+
+In non-root mode every function writes a script to `Download/ThorRescreen/` that you run from that menu. AYN's option runs each line of a file as a separate command, so these files are one-line launchers; the full script is in `Android/data/com.thor.fix120hz/files/scripts/`. Reinstalling the app deletes that folder, so make the scripts again afterwards.
+
+| Function | Script |
+|---|---|
+| Init 120Hz | `ThorRescreen_Init_120Hz.sh` |
+| Apply (Bottom / Top) | `ThorRescreen_Apply_Bottom.sh` / `ThorRescreen_Apply_Top.sh` |
+| Restore 60Hz | `ThorRescreen_Restore_60Hz.sh` |
+| Dim Mode on / off | `ThorRescreen_Dim_On.sh` / `ThorRescreen_Dim_Off.sh` |
+| Bake DTBO (step 1: back up the active dtbo) | `ThorRescreen_DTBO_Backup.sh`, then tap Bake DTBO again |
+| Flash DTBO / Reflash Stock | `ThorRescreen_DTBO_Flash_Patched.sh` / `ThorRescreen_DTBO_Flash_Stock.sh` |
+| Save .sh / Save Top .sh | saved to the chosen folder (default `Download/ThorRescreen/`) |
+| Start / stop bridge | `ThorRescreen_Start.sh` / `ThorRescreen_Stop.sh` |
+
+**Bridge (live control without root):** tap **Make Start Script**, then run `ThorRescreen_Start.sh` once after each boot. It applies your last applied Bottom (with 120 Hz init) and Top profiles and starts a small root helper. While it is running, live apply while dragging, Apply/Init/Restore, Dim Mode and *Auto re-apply on screen wake* work directly from the app. The helper is written to `/data/local/tmp` by the script itself and only accepts data from the app (DSI packets made of hex bytes, a dim level, undim, stop) through the app's private `Android/data` folder. It never runs shell commands sent by the app, and DTBO flashing always goes through a separate script you run yourself. Stop it with **Stop Bridge** or a reboot.
+
+Load Saved in non-root mode can read `.sh` files this app saved; files written by other apps (or a previous install) may be unreadable because of Android scoped storage.
 
 Panel Controls & Curve Structure
 

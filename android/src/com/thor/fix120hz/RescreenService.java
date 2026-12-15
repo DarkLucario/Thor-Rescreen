@@ -74,6 +74,12 @@ public class RescreenService extends Service {
     }
 
     public static String execRootSync(String cmd) {
+        if (ScriptBridge.scriptMode) {
+            // Non-root: hand plain DSI packet writes to the Run-Script-as-Root bridge.
+            String lines = ScriptBridge.toBridgeLines(cmd);
+            if (lines == null) return "This action needs a script in non-root mode";
+            return ScriptBridge.sendSync(lines);
+        }
         final String marker = "__THOR_DONE_" + System.nanoTime() + "__";
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
@@ -114,6 +120,14 @@ public class RescreenService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        ScriptBridge.init(this);
+        // Activity preferences hold the execution mode; reload it in case only the service restarted.
+        android.content.SharedPreferences prefs = getSharedPreferences("MainActivity", MODE_PRIVATE);
+        ScriptBridge.scriptMode = prefs.getBoolean("script_mode", ScriptBridge.scriptMode);
+        if (wakeBottomCmd.isEmpty() && wakeTopCmd.isEmpty()) {
+            setWakeState(prefs.getBoolean("reapply_wake", false),
+                prefs.getString("wake_bottom_cmd", ""), prefs.getString("wake_top_cmd", ""));
+        }
         running = true;
         createChannel();
         Notification notif = buildNotification();
@@ -184,7 +198,9 @@ public class RescreenService extends Service {
         );
         return new Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Thor Rescreen Active")
-            .setContentText("Persistent root DSI session ready")
+            .setContentText(ScriptBridge.scriptMode
+                ? "Non-root mode: using Run Script as Root bridge"
+                : "Persistent root DSI session ready")
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentIntent(openPi)
             .addAction(new Notification.Action.Builder(null, "Stop", stopPi).build())

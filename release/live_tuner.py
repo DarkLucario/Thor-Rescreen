@@ -177,6 +177,9 @@ class LiveTunerApp:
         self.busy = False
         self.pending_job = None
         self.is_top = False
+        # Parsed profiles can contain tap values that the anchor sliders cannot
+        # represent. Keep the exact taps until the user changes a slider.
+        self.loaded_curves = {False: None, True: None}
         self.save_dir = BASE_DIR
         self.auto_var = tk.BooleanVar(value=True)
 
@@ -290,6 +293,7 @@ class LiveTunerApp:
         )
 
     def on_slider(self, key):
+        self.loaded_curves[self.is_top] = None
         self.active_dict()[key] = self.vars[key].get()
         self.draw_curves()
 
@@ -297,6 +301,9 @@ class LiveTunerApp:
         return self.vars[key].get() / 75.0
 
     def current_curves(self):
+        exact = self.loaded_curves[self.is_top]
+        if exact is not None:
+            return tuple(list(channel) for channel in exact)
         m = self.s("master")
         if self.is_top:
             r = scale_top_3pt(ICNA_STOCK, self.s("r_low"), self.s("r_mid"), self.s("r_high"), self.s("r_white"), m)
@@ -399,6 +406,10 @@ class LiveTunerApp:
             }
             cmds = build_bottom_gamma_cmds(r, g, b)
 
+        # The sliders are only a lossy summary of a custom curve. Retain the
+        # decoded taps for preview, Apply, Save, and Bake until edited.
+        self.loaded_curves[self.is_top] = (list(r), list(g), list(b))
+
         cur = self.active_dict()
         for k, sc in scales.items():
             val = max(1, min(100, int(round(sc * 75.0))))
@@ -412,6 +423,7 @@ class LiveTunerApp:
             self.status.config(text=f"Loaded {os.path.basename(path)}")
 
     def reset_stock_sliders(self):
+        self.loaded_curves[self.is_top] = None
         cur = self.active_dict()
         for k in cur:
             cur[k] = 75

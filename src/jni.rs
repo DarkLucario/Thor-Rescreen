@@ -70,6 +70,18 @@ unsafe fn new_int_array(env: JNIEnv, vals: &[i32]) -> JIntArray {
     arr
 }
 
+unsafe fn get_int_array(env: JNIEnv, arr: JIntArray) -> Vec<i32> {
+    if arr.is_null() { return Vec::new(); }
+    let table = *env as *const *const c_void;
+    let len_f: unsafe extern "C" fn(JNIEnv, JIntArray) -> JSize = std::mem::transmute(*table.add(171));
+    let get_f: unsafe extern "C" fn(JNIEnv, JIntArray, JSize, JSize, *mut JInt) =
+        std::mem::transmute(*table.add(203)); // GetIntArrayRegion (212 is SetLongArrayRegion)
+    let len = len_f(env, arr).max(0) as usize;
+    let mut out = vec![0; len];
+    if len > 0 { get_f(env, arr, 0, len as JSize, out.as_mut_ptr()); }
+    out
+}
+
 unsafe fn new_double_array(env: JNIEnv, vals: &[f64]) -> JDoubleArray {
     let table = *env as *const *const c_void;
     let new_f: unsafe extern "C" fn(JNIEnv, JSize) -> JDoubleArray =
@@ -226,11 +238,7 @@ pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeBuildShScript
         master, r_low, r_mid, r_high, r_white, g_low, g_mid, g_high, g_white, b_low, b_mid, b_high, b_white,
     ));
     let cmds = build_120hz_init_cmds(&r, &g, &b);
-    let mut out = format!("#!/system/bin/sh\nTX={TX_CMD_PATH}\n");
-    for c in &cmds {
-        out.push_str(&format!("echo \"{}\" > \"$TX\"\n", format_tx_cmd(c)));
-    }
-    new_jstring(env, &out)
+    new_jstring(env, &crate::gamma::build_sh_script(TX_CMD_PATH, &cmds))
 }
 
 #[no_mangle]
@@ -261,6 +269,53 @@ pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeParseShCurves
         }
         Err(_) => new_double_array(env, &[]),
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeParseShCurvesExact(env: JNIEnv, _this: JObject, contents: JString) -> JIntArray {
+    match parse_sh_curves(&get_string(env, contents)) {
+        Ok((r, g, b)) => new_int_array(env, &r.iter().chain(g.iter()).chain(b.iter()).map(|&v| v as i32).collect::<Vec<_>>()),
+        Err(_) => new_int_array(env, &[]),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeBuildExactApplyCmd(env: JNIEnv, _this: JObject, values: JIntArray, top: JBoolean, init: JBoolean) -> JString {
+    let raw = get_int_array(env, values);
+    let cmds = if top != 0 {
+        if raw.len() != 60 { return new_jstring(env, ""); }
+        let r: [u16; 20] = raw[0..20].iter().map(|&v| v.clamp(0, 2047) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let g: [u16; 20] = raw[20..40].iter().map(|&v| v.clamp(0, 2047) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let b: [u16; 20] = raw[40..60].iter().map(|&v| v.clamp(0, 2047) as u16).collect::<Vec<_>>().try_into().unwrap();
+        build_icna_gamma_cmds(&r, &g, &b)
+    } else {
+        if raw.len() != 102 { return new_jstring(env, ""); }
+        let r: [u16; 34] = raw[0..34].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let g: [u16; 34] = raw[34..68].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let b: [u16; 34] = raw[68..102].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+        if init != 0 { build_120hz_init_cmds(&r, &g, &b) } else { build_gamma_cmds(&r, &g, &b) }
+    };
+    let path = if top != 0 { TOP_TX_CMD_PATH } else { TX_CMD_PATH };
+    new_jstring(env, &cmds.iter().map(|c| format!("echo '{}' > {path}", format_tx_cmd(c))).collect::<Vec<_>>().join("; "))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeBuildExactShScript(env: JNIEnv, _this: JObject, values: JIntArray, top: JBoolean) -> JString {
+    let raw = get_int_array(env, values);
+    let (path, cmds) = if top != 0 {
+        if raw.len() != 60 { return new_jstring(env, ""); }
+        let r: [u16; 20] = raw[0..20].iter().map(|&v| v.clamp(0, 2047) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let g: [u16; 20] = raw[20..40].iter().map(|&v| v.clamp(0, 2047) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let b: [u16; 20] = raw[40..60].iter().map(|&v| v.clamp(0, 2047) as u16).collect::<Vec<_>>().try_into().unwrap();
+        (TOP_TX_CMD_PATH, build_icna_gamma_cmds(&r, &g, &b))
+    } else {
+        if raw.len() != 102 { return new_jstring(env, ""); }
+        let r: [u16; 34] = raw[0..34].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let g: [u16; 34] = raw[34..68].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+        let b: [u16; 34] = raw[68..102].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+        (TX_CMD_PATH, build_120hz_init_cmds(&r, &g, &b))
+    };
+    new_jstring(env, &crate::gamma::build_sh_script(path, &cmds))
 }
 
 #[no_mangle]
@@ -311,6 +366,33 @@ pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeBakeDtbo(
         Err(e) => return new_jstring(env, &format!("ERR: read {in_path} failed: {e}")),
     };
     match patch_dtbo_image(&raw, &bypass_bytes, &ram_bytes) {
+        Ok((patched, replaced)) => match fs::write(&out_path, patched) {
+            Ok(()) => new_jstring(env, &format!("OK: Baked {replaced} properties -> {out_path}")),
+            Err(e) => new_jstring(env, &format!("ERR: write {out_path} failed: {e}")),
+        },
+        Err(e) => new_jstring(env, &format!("ERR: {e}")),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeBakeDtboExact(env: JNIEnv, _this: JObject, in_img: JString, out_img: JString, dtsi_out: JString, values: JIntArray) -> JString {
+    let raw = get_int_array(env, values);
+    if raw.len() != 102 { return new_jstring(env, "ERR: invalid exact curve"); }
+    let r: [u16; 34] = raw[0..34].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+    let g: [u16; 34] = raw[34..68].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+    let b: [u16; 34] = raw[68..102].iter().map(|&v| v.clamp(0, 1023) as u16).collect::<Vec<_>>().try_into().unwrap();
+    let in_path = get_string(env, in_img);
+    let out_path = get_string(env, out_img);
+    let dtsi_path = get_string(env, dtsi_out);
+    let bypass_bytes = cmds_to_dt_bytes(&build_120hz_init_cmds(&r, &g, &b));
+    let ram_bytes = cmds_to_dt_bytes(&build_60hz_restore_cmds());
+    if !dtsi_path.is_empty() {
+        let fmt = |bs: &[u8]| bs.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
+        let dtsi = format!("qcom,mdss-dsi-bypass-ram-command = [{}];\nqcom,mdss-dsi-ram-command = [{}];\n", fmt(&bypass_bytes), fmt(&ram_bytes));
+        if let Err(e) = fs::write(&dtsi_path, dtsi) { return new_jstring(env, &format!("ERR: write dtsi failed: {e}")); }
+    }
+    let raw_img = match fs::read(&in_path) { Ok(b) => b, Err(e) => return new_jstring(env, &format!("ERR: read {in_path} failed: {e}")) };
+    match patch_dtbo_image(&raw_img, &bypass_bytes, &ram_bytes) {
         Ok((patched, replaced)) => match fs::write(&out_path, patched) {
             Ok(()) => new_jstring(env, &format!("OK: Baked {replaced} properties -> {out_path}")),
             Err(e) => new_jstring(env, &format!("ERR: write {out_path} failed: {e}")),
@@ -412,11 +494,7 @@ pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeTopBuildShScr
         master, r_low, r_mid, r_high, r_white, g_low, g_mid, g_high, g_white, b_low, b_mid, b_high, b_white,
     ));
     let cmds = build_icna_gamma_cmds(&r, &g, &b);
-    let mut out = format!("#!/system/bin/sh\nTX={TOP_TX_CMD_PATH}\n");
-    for c in &cmds {
-        out.push_str(&format!("echo \"{}\" > \"$TX\"\n", format_tx_cmd(c)));
-    }
-    new_jstring(env, &out)
+    new_jstring(env, &crate::gamma::build_sh_script(TOP_TX_CMD_PATH, &cmds))
 }
 
 #[no_mangle]
@@ -450,5 +528,13 @@ pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeTopParseShCur
             new_double_array(env, &vals)
         }
         Err(_) => new_double_array(env, &[]),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn Java_com_thor_fix120hz_MainActivity_nativeTopParseShCurvesExact(env: JNIEnv, _this: JObject, contents: JString) -> JIntArray {
+    match parse_top_sh_curves(&get_string(env, contents)) {
+        Ok((r, g, b)) => new_int_array(env, &r.iter().chain(g.iter()).chain(b.iter()).map(|&v| v as i32).collect::<Vec<_>>()),
+        Err(_) => new_int_array(env, &[]),
     }
 }

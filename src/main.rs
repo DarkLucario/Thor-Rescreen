@@ -126,10 +126,7 @@ fn run() -> Result<(), String> {
             };
             if let Some(path) = save_path {
                 let full_cmds = build_120hz_init_cmds(&r, &g, &b);
-                let mut script = format!("#!/system/bin/sh\nTX={TX_CMD_PATH}\n");
-                for c in &full_cmds {
-                    script.push_str(&format!("echo \"{}\" > \"$TX\"\n", format_tx_cmd(c)));
-                }
+                let script = thor_120hz::gamma::build_sh_script(TX_CMD_PATH, &full_cmds);
                 fs::write(&path, script).map_err(|e| format!("Failed writing {path}: {e}"))?;
                 println!("Saved {path}");
             }

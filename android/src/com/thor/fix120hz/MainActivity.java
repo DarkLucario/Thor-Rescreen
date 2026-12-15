@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -28,8 +29,11 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     static {
@@ -39,12 +43,20 @@ public class MainActivity extends Activity {
     private static final String PREF_SAVE_DIR = "save_dir";
     private static final String DEFAULT_SAVE_DIR = "/data/local/tmp";
 
+    private static final String PREF_SCRIPT_SAVE_DIR = "script_save_dir";
+    private static final String PREF_SCRIPT_MODE = "script_mode";
+
     private String getSaveDir() {
+        if (ScriptBridge.scriptMode) {
+            return getPreferences(MODE_PRIVATE).getString(
+                PREF_SCRIPT_SAVE_DIR, ScriptBridge.scriptsDir(this).getAbsolutePath());
+        }
         return getPreferences(MODE_PRIVATE).getString(PREF_SAVE_DIR, DEFAULT_SAVE_DIR);
     }
 
     private void setSaveDir(String dir) {
-        getPreferences(MODE_PRIVATE).edit().putString(PREF_SAVE_DIR, dir).apply();
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(ScriptBridge.scriptMode ? PREF_SCRIPT_SAVE_DIR : PREF_SAVE_DIR, dir).apply();
     }
 
     private native int[] nativeStockCurves();
@@ -69,6 +81,9 @@ public class MainActivity extends Activity {
         double bLow, double bMid, double bHigh, double bWhite
     );
     private native double[] nativeParseShCurves(String contents);
+    private native int[] nativeParseShCurvesExact(String contents);
+    private native String nativeBuildExactApplyCmd(int[] taps, boolean top, boolean withInit);
+    private native String nativeBuildExactShScript(int[] taps, boolean top);
     private native String nativeBakeDtbo(
         String inImg, String outImg, String dtsiOut,
         double master,
@@ -76,6 +91,7 @@ public class MainActivity extends Activity {
         double gLow, double gMid, double gHigh, double gWhite,
         double bLow, double bMid, double bHigh, double bWhite
     );
+    private native String nativeBakeDtboExact(String inImg, String outImg, String dtsiOut, int[] taps);
 
     private native int[] nativeTopStockCurves();
     private native int[] nativeTopComputeCurves(
@@ -97,6 +113,7 @@ public class MainActivity extends Activity {
         double bLow, double bMid, double bHigh, double bWhite
     );
     private native double[] nativeTopParseShCurves(String contents);
+    private native int[] nativeTopParseShCurvesExact(String contents);
 
     private final int[] valsBottom = new int[]{
         75, // master (75 = 1.000 stock)
@@ -126,19 +143,74 @@ public class MainActivity extends Activity {
     private CheckBox dimBox;
     private SeekBar dimBar;
     private TextView dimValLabel;
+    // Dim level is a percentage of each panel's saved brightness, not an
+    // assumed shared 0-255 hardware scale.
     private int dimLevel = 15;
     private String savedSysBrightness = null;
     private String savedSysBrightMode = null;
     private String savedPanel0 = null;
     private String savedPanel1 = null;
     private TextView statusText;
+    private CheckBox scriptBox;
+    private LinearLayout scriptRow;
+    private TextView bridgeStatus;
+    private final Set<String> shownScriptHints = new HashSet<>();
     private int[] stockCurves;
     private int[] topStockCurves;
+    private int[] exactBottomCurves;
+    private int[] exactTopCurves;
     private volatile boolean busy = false;
     private volatile boolean pendingLive = false;
 
     private int[] activeVals() {
         return isTopTab ? valsTop : valsBottom;
+    }
+
+    // ------------------------------------------------------------------ remembered curves
+
+    /** Remembers both panels' sliders and any loaded exact curves. Call after every change. */
+    private void saveCurves() {
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("vals_bottom", joinInts(valsBottom))
+            .putString("vals_top", joinInts(valsTop))
+            .putString("exact_bottom", joinInts(exactBottomCurves))
+            .putString("exact_top", joinInts(exactTopCurves))
+            .apply();
+    }
+
+    /** Restores the app's values only; nothing is sent to the panels. Bad data leaves the defaults. */
+    private void restoreCurves() {
+        SharedPreferences p = getPreferences(MODE_PRIVATE);
+        int[] bottom = splitInts(p.getString("vals_bottom", null), 13, 1, 100);
+        int[] top = splitInts(p.getString("vals_top", null), 13, 1, 100);
+        if (bottom != null) System.arraycopy(bottom, 0, valsBottom, 0, 13);
+        if (top != null) System.arraycopy(top, 0, valsTop, 0, 13);
+        exactBottomCurves = splitInts(p.getString("exact_bottom", null), 102, 0, 1023);
+        exactTopCurves = splitInts(p.getString("exact_top", null), 60, 0, 2047);
+    }
+
+    private static String joinInts(int[] v) {
+        if (v == null) return null; // putString(key, null) removes the key
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < v.length; i++) b.append(i == 0 ? "" : ",").append(v[i]);
+        return b.toString();
+    }
+
+    /** Null unless text holds exactly count numbers, all within min..max. */
+    private static int[] splitInts(String text, int count, int min, int max) {
+        if (text == null) return null;
+        String[] parts = text.split(",");
+        if (parts.length != count) return null;
+        int[] out = new int[count];
+        try {
+            for (int i = 0; i < count; i++) {
+                out[i] = Integer.parseInt(parts[i]);
+                if (out[i] < min || out[i] > max) return null;
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return out;
     }
 
     private double s(int[] v, int idx) {
@@ -148,8 +220,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ScriptBridge.init(this);
+        ScriptBridge.scriptMode = getPreferences(MODE_PRIVATE).getBoolean(PREF_SCRIPT_MODE, false);
         stockCurves = nativeStockCurves();
         topStockCurves = nativeTopStockCurves();
+        restoreCurves();
 
         ActionBar ab = getActionBar();
         if (ab != null) {
@@ -250,9 +325,11 @@ public class MainActivity extends Activity {
                     public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                         if (fromUser) {
                             int[] cur = activeVals();
+                            if (isTopTab) exactTopCurves = null; else exactBottomCurves = null;
                             cur[idx] = progress + 1;
                             valLabels[idx].setText(String.valueOf(cur[idx]));
                             refreshPlot();
+                            saveCurves();
                             if (autoBox.isChecked()) requestLiveApply();
                         }
                     }
@@ -270,7 +347,9 @@ public class MainActivity extends Activity {
 
         autoBox = new CheckBox(this);
         autoBox.setText("Live apply while dragging");
-        autoBox.setChecked(true);
+        autoBox.setChecked(getPreferences(MODE_PRIVATE).getBoolean("live_apply", true));
+        autoBox.setOnCheckedChangeListener((b, checked) ->
+            getPreferences(MODE_PRIVATE).edit().putBoolean("live_apply", checked).apply());
         autoBox.setFocusable(true);
         autoBox.setOnFocusChangeListener((v, hasFocus) ->
             autoBox.setBackgroundColor(hasFocus ? 0xFF28324A : 0x00000000));
@@ -348,6 +427,33 @@ public class MainActivity extends Activity {
 
         addDivider(root);
 
+        scriptBox = new CheckBox(this);
+        scriptBox.setText("Non-root mode (use Run Script as Root)");
+        scriptBox.setChecked(ScriptBridge.scriptMode);
+        scriptBox.setFocusable(true);
+        scriptBox.setOnFocusChangeListener((v, hasFocus) ->
+            scriptBox.setBackgroundColor(hasFocus ? 0xFF28324A : 0x00000000));
+        scriptBox.setOnCheckedChangeListener((b, checked) -> setScriptMode(checked, true));
+        root.addView(scriptBox);
+
+        scriptRow = new LinearLayout(this);
+        scriptRow.setOrientation(LinearLayout.VERTICAL);
+        bridgeStatus = new TextView(this);
+        bridgeStatus.setTextSize(13f);
+        bridgeStatus.setTextColor(0xFFAAAACC);
+        bridgeStatus.setPadding(0, 4, 0, 6);
+        scriptRow.addView(bridgeStatus);
+        LinearLayout scriptBtns = new LinearLayout(this);
+        scriptBtns.setOrientation(LinearLayout.HORIZONTAL);
+        addBtn(scriptBtns, "Make Start Script", this::makeStartScript);
+        addBtn(scriptBtns, "Stop Bridge", this::stopBridge);
+        addBtn(scriptBtns, "Check Bridge", this::refreshBridgeStatus);
+        addBtn(scriptBtns, "Open Settings", this::openSystemSettings);
+        scriptRow.addView(scriptBtns);
+        root.addView(scriptRow);
+
+        addDivider(root);
+
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         initBtn = addBtn(row1, "Init 120Hz", () -> applyCurve(true));
@@ -377,12 +483,221 @@ public class MainActivity extends Activity {
         setContentView(scroll);
         switchTab(false);
         bars[0].requestFocus();
+        updateScriptUi();
         syncWakeCommands();
         if (bgBox.isChecked()) updateBgService(true);
+        if (!getPreferences(MODE_PRIVATE).contains(PREF_SCRIPT_MODE)) detectRootAndPickMode();
+        else if (!ScriptBridge.scriptMode) switchModeIfSuIsGone();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (ScriptBridge.scriptMode && bridgeStatus != null) refreshBridgeStatus();
+    }
+
+    // ------------------------------------------------------------------ execution mode
+
+    /** First launch only: rooted devices keep su, everything else switches to Run Script as Root. */
+    private void detectRootAndPickMode() {
+        new Thread(() -> {
+            boolean rooted = false;
+            try {
+                Process p = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+                StringBuilder out = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String l;
+                    while ((l = r.readLine()) != null) out.append(l);
+                }
+                if (p.waitFor(15, TimeUnit.SECONDS)) rooted = p.exitValue() == 0 && out.toString().contains("uid=0");
+                else p.destroy();
+            } catch (Exception ignored) {}
+            final boolean fRooted = rooted;
+            runOnUiThread(() -> {
+                if (getPreferences(MODE_PRIVATE).contains(PREF_SCRIPT_MODE)) return;
+                scriptBox.setChecked(!fRooted); // fires setScriptMode when it changes
+                setScriptMode(!fRooted, false);
+                statusText.setText(fRooted
+                    ? "Root detected: using su."
+                    : "No root detected: non-root mode on. Actions write scripts for " + ScriptBridge.RUN_HINT + ".");
+            });
+        }).start();
+    }
+
+    /** Root mode was saved earlier, but the device has been unrooted since: su no longer exists. */
+    private void switchModeIfSuIsGone() {
+        String path = System.getenv("PATH");
+        if (path == null) return;
+        for (String d : path.split(":")) {
+            if (new File(d, "su").exists()) return;
+        }
+        // PATH lookups can be hidden from apps, so confirm by trying to start it.
+        new Thread(() -> {
+            try {
+                Process p = new ProcessBuilder("su", "-v").redirectErrorStream(true).start();
+                p.destroy();
+            } catch (java.io.IOException noSu) {
+                runOnUiThread(() -> {
+                    if (ScriptBridge.scriptMode || isFinishing()) return;
+                    scriptBox.setChecked(true); // fires setScriptMode
+                    statusText.setText("Root is gone: non-root mode on. Actions write scripts for "
+                        + ScriptBridge.RUN_HINT + ".");
+                });
+            }
+        }).start();
+    }
+
+    private void setScriptMode(boolean on, boolean fromUser) {
+        boolean changed = ScriptBridge.scriptMode != on;
+        ScriptBridge.scriptMode = on;
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_SCRIPT_MODE, on).apply();
+        if (on && Build.VERSION.SDK_INT == 29 &&
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 101);
+        }
+        updateScriptUi();
+        if (changed && fromUser) {
+            statusText.setText(on
+                ? "Non-root mode: actions write scripts to " + ScriptBridge.scriptsDir(this).getAbsolutePath()
+                    + ". Run them from " + ScriptBridge.RUN_HINT + "."
+                : "Root mode: actions use su.");
+        }
+        if (changed && bgBox != null && bgBox.isChecked()) {
+            // Restart so the notification shows the right mode.
+            updateBgService(false);
+            updateBgService(true);
+        }
+    }
+
+    private void updateScriptUi() {
+        if (scriptRow == null) return;
+        scriptRow.setVisibility(ScriptBridge.scriptMode ? View.VISIBLE : View.GONE);
+        if (ScriptBridge.scriptMode) refreshBridgeStatus();
+    }
+
+    private void refreshBridgeStatus() {
+        if (bridgeStatus == null) return;
+        boolean alive = ScriptBridge.isBridgeAlive(this);
+        bridgeStatus.setText(alive
+            ? "Bridge: RUNNING. Live apply, wake re-apply and Dim Mode work without root."
+            : "Bridge: not running. Each button writes a script to " + ScriptBridge.scriptsDir(this).getAbsolutePath()
+                + ". For live control, tap Make Start Script and run ThorRescreen_Start.sh (once per boot).");
+    }
+
+    private void openSystemSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (Exception e) {
+            statusText.setText("Could not open Settings: " + e.getMessage());
+        }
+    }
+
+    /** Writes a script for Run Script as Root and tells the user where it is. */
+    private void writeScriptAndTell(String fileName, String body, String what, boolean quiet) {
+        File f;
+        try {
+            f = ScriptBridge.writeLauncher(this, fileName, body);
+        } catch (Exception e) {
+            statusText.setText("Could not write " + fileName + ": " + e.getMessage());
+            return;
+        }
+        String msg = what + "\n\nRun this file:\n" + f.getAbsolutePath()
+            + "\n\nfrom " + ScriptBridge.RUN_HINT + ".";
+        statusText.setText("Script ready: " + f.getName() + " (run it from " + ScriptBridge.RUN_HINT + ")");
+        if (quiet || shownScriptHints.contains(f.getName())) return;
+        shownScriptHints.add(f.getName());
+        new AlertDialog.Builder(this)
+            .setTitle("Run Script as Root")
+            .setMessage(msg)
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Open Settings", (d, w) -> openSystemSettings())
+            .show();
+    }
+
+    private String bottomInitCmd() {
+        if (exactBottomCurves != null) return nativeBuildExactApplyCmd(exactBottomCurves, false, true);
+        return nativeBuildApplyCmd(
+            s(valsBottom, 0),
+            s(valsBottom, 1), s(valsBottom, 2), s(valsBottom, 3), s(valsBottom, 4),
+            s(valsBottom, 5), s(valsBottom, 6), s(valsBottom, 7), s(valsBottom, 8),
+            s(valsBottom, 9), s(valsBottom, 10), s(valsBottom, 11), s(valsBottom, 12),
+            true
+        );
+    }
+
+    private String topApplyCmd() {
+        if (exactTopCurves != null) return nativeBuildExactApplyCmd(exactTopCurves, true, false);
+        return nativeTopBuildApplyCmd(
+            s(valsTop, 0),
+            s(valsTop, 1), s(valsTop, 2), s(valsTop, 3), s(valsTop, 4),
+            s(valsTop, 5), s(valsTop, 6), s(valsTop, 7), s(valsTop, 8),
+            s(valsTop, 9), s(valsTop, 10), s(valsTop, 11), s(valsTop, 12)
+        );
+    }
+
+    private String startScriptBody() {
+        return ScriptBridge.startScript(this, bottomInitCmd() + "; " + topApplyCmd());
+    }
+
+    private void makeStartScript() {
+        writeScriptAndTell("ThorRescreen_Start.sh", startScriptBody(),
+            "Start script written. It applies both panels' current profiles (Bottom with 120 Hz init) "
+            + "and starts the bridge so this app can control the panels live without root.\n\n"
+            + "Run it once after every boot, then come back here and tap Check Bridge.", false);
+    }
+
+    private void stopBridge() {
+        if (ScriptBridge.isBridgeAlive(this)) {
+            new Thread(() -> {
+                String err = ScriptBridge.sendSync(this, "STOP\n", 4000);
+                runOnUiThread(() -> {
+                    statusText.setText(err == null ? "Bridge stopped" : ("Error: " + err));
+                    refreshBridgeStatus();
+                });
+            }).start();
+        } else {
+            writeScriptAndTell("ThorRescreen_Stop.sh", ScriptBridge.stopScript(this),
+                "Bridge is not responding. This script stops any leftover bridge process.", false);
+        }
+    }
+
+    /**
+     * Single entry point for every privileged action.
+     * Root mode: su. Non-root: the bridge when it is running and the action is a panel write,
+     * otherwise a script for Run Script as Root (never written for live slider drags).
+     */
+    private void runPrivileged(String cmd, String scriptName, String title, String okMsg, boolean live) {
+        if (!ScriptBridge.scriptMode) {
+            runSu(cmd, okMsg);
+            return;
+        }
+        if (ScriptBridge.toBridgeLines(cmd) != null && ScriptBridge.isBridgeAlive(this)) {
+            runSu(cmd, okMsg + " (via bridge)");
+            return;
+        }
+        if (live) {
+            statusText.setText("Preview only (non-root). Tap a button to write a script, or run ThorRescreen_Start.sh for live apply.");
+            return;
+        }
+        writeScriptAndTell(scriptName, ScriptBridge.scriptFromCmd(title, cmd), title + " script written.", false);
+    }
+
+    private void sendBridgeAsync(String lines, String okMsg) {
+        new Thread(() -> {
+            String err = ScriptBridge.sendSync(this, lines, 4000);
+            runOnUiThread(() -> statusText.setText(err == null ? okMsg : ("Error: " + err)));
+        }).start();
     }
 
     @Override
     protected void onDestroy() {
+        if (ScriptBridge.scriptMode) {
+            if (isFinishing() && dimBox != null && dimBox.isChecked() && ScriptBridge.isBridgeAlive(this)) {
+                new Thread(() -> ScriptBridge.sendSync(getApplicationContext(), "UNDIM\n", 4000)).start();
+            }
+            super.onDestroy();
+            return;
+        }
         if (isFinishing() && dimBox != null && dimBox.isChecked() && savedSysBrightness != null) {
             String mode = savedSysBrightMode != null ? savedSysBrightMode : "0";
             StringBuilder restore = new StringBuilder();
@@ -396,6 +711,21 @@ public class MainActivity extends Activity {
     }
 
     private void toggleDimMode(boolean enable) {
+        if (ScriptBridge.scriptMode) {
+            if (ScriptBridge.isBridgeAlive(this)) {
+                sendBridgeAsync(enable ? ("DIM " + dimLevel + "\n") : "UNDIM\n",
+                    enable ? ("Dim Mode ON (" + dimLevel + "% of saved brightness, via bridge)")
+                           : "Dim Mode OFF (restored both displays, via bridge)");
+            } else if (enable) {
+                writeScriptAndTell("ThorRescreen_Dim_On.sh", ScriptBridge.dimOnScript(dimLevel),
+                    "Dim Mode ON (" + dimLevel + "%) script written. Run ThorRescreen_Dim_Off.sh to undo.", false);
+                try { ScriptBridge.writeLauncher(this, "ThorRescreen_Dim_Off.sh", ScriptBridge.dimOffScript()); } catch (Exception ignored) {}
+            } else {
+                writeScriptAndTell("ThorRescreen_Dim_Off.sh", ScriptBridge.dimOffScript(),
+                    "Dim Mode OFF script written. It restores the brightness saved by Dim On.", false);
+            }
+            return;
+        }
         if (enable) {
             if (savedSysBrightness == null) {
                 new Thread(() -> {
@@ -451,17 +781,39 @@ public class MainActivity extends Activity {
     }
 
     private void applyDimBrightness() {
-        int hw = Math.max(16, Math.min(4095, Math.round((dimLevel / 255.0f) * 4095.0f)));
+        if (ScriptBridge.scriptMode) {
+            if (ScriptBridge.isBridgeAlive(this)) {
+                sendBridgeAsync("DIM " + dimLevel + "\n", "Dim Mode ON (" + dimLevel + "% of saved brightness, via bridge)");
+            } else {
+                writeScriptAndTell("ThorRescreen_Dim_On.sh", ScriptBridge.dimOnScript(dimLevel),
+                    "Dim level " + dimLevel + "% saved to script.", true);
+            }
+            return;
+        }
+        int saved0 = parseBrightness(savedPanel0, 2417);
+        int saved1 = parseBrightness(savedPanel1, 1502);
+        int savedSystem = parseBrightness(savedSysBrightness, 151);
+        int dim0 = Math.max(16, Math.round(saved0 * (dimLevel / 100.0f)));
+        int dim1 = Math.max(16, Math.round(saved1 * (dimLevel / 100.0f)));
+        int dimSystem = Math.max(1, Math.round(savedSystem * (dimLevel / 100.0f)));
         String cmd = "settings put system screen_brightness_mode 0; "
-            + "settings put system screen_brightness " + dimLevel + "; "
-            + "echo " + hw + " > /sys/class/backlight/panel0-backlight/brightness 2>/dev/null; "
-            + "echo " + hw + " > /sys/class/backlight/panel1-backlight/brightness 2>/dev/null";
+            + "settings put system screen_brightness " + dimSystem + "; "
+            + "echo " + dim0 + " > /sys/class/backlight/panel0-backlight/brightness 2>/dev/null; "
+            + "echo " + dim1 + " > /sys/class/backlight/panel1-backlight/brightness 2>/dev/null";
         RescreenService.execRootAsync(
             cmd,
             err -> runOnUiThread(() -> statusText.setText(
-                err == null ? ("Dim Mode ON (both displays: " + dimLevel + "/255)") : ("Error: " + err)
+                err == null ? ("Dim Mode ON (" + dimLevel + "% of saved brightness)") : ("Error: " + err)
             ))
         );
+    }
+
+    private static int parseBrightness(String value, int fallback) {
+        try {
+            return Math.max(1, Integer.parseInt(value));
+        } catch (Exception ignored) {
+            return fallback;
+        }
     }
 
     private void updateBgService(boolean enable) {
@@ -479,20 +831,12 @@ public class MainActivity extends Activity {
 
     private void syncWakeCommands() {
         boolean on = wakeBox != null && wakeBox.isChecked();
-        String bCmd = nativeBuildApplyCmd(
-            s(valsBottom, 0),
-            s(valsBottom, 1), s(valsBottom, 2), s(valsBottom, 3), s(valsBottom, 4),
-            s(valsBottom, 5), s(valsBottom, 6), s(valsBottom, 7), s(valsBottom, 8),
-            s(valsBottom, 9), s(valsBottom, 10), s(valsBottom, 11), s(valsBottom, 12),
-            true
-        );
-        String tCmd = nativeTopBuildApplyCmd(
-            s(valsTop, 0),
-            s(valsTop, 1), s(valsTop, 2), s(valsTop, 3), s(valsTop, 4),
-            s(valsTop, 5), s(valsTop, 6), s(valsTop, 7), s(valsTop, 8),
-            s(valsTop, 9), s(valsTop, 10), s(valsTop, 11), s(valsTop, 12)
-        );
-        RescreenService.setWakeState(on, bCmd, tCmd);
+        String bottom = bottomInitCmd();
+        String top = topApplyCmd();
+        RescreenService.setWakeState(on, bottom, top);
+        // The service reloads these if Android restarts it without the app.
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("wake_bottom_cmd", bottom).putString("wake_top_cmd", top).apply();
     }
 
     @Override
@@ -579,6 +923,16 @@ public class MainActivity extends Activity {
 
     private void refreshPlot() {
         int[] v = activeVals();
+        int[] exact = isTopTab ? exactTopCurves : exactBottomCurves;
+        if (exact != null) {
+            int[] shown = exact;
+            if (isTopTab) {
+                shown = new int[exact.length];
+                for (int ch = 0; ch < 3; ch++) for (int j = 0; j < 20; j++) shown[ch * 20 + j] = 2047 - exact[ch * 20 + (19 - j)];
+            }
+            curveView.setCurves(isTopTab ? topStockCurves : stockCurves, shown, isTopTab ? 20 : 34, isTopTab ? 2047f : 1023f);
+            return;
+        }
         if (isTopTab) {
             int[] act = nativeTopComputeCurves(
                 s(v, 0),
@@ -605,13 +959,14 @@ public class MainActivity extends Activity {
             valLabels[i].setText(String.valueOf(v[i]));
         }
         refreshPlot();
+        saveCurves();
     }
 
     private void requestLiveApply() {
         if (busy) {
             pendingLive = true;
         } else {
-            applyCurve(false);
+            applyCurve(false, true);
         }
     }
 
@@ -627,14 +982,32 @@ public class MainActivity extends Activity {
             statusText.setText(fErr == null ? okMsg : ("Error: " + fErr));
             if (pendingLive) {
                 pendingLive = false;
-                applyCurve(false);
+                applyCurve(false, true);
             }
         }));
     }
 
     private void applyCurve(boolean withInit) {
+        applyCurve(withInit, false);
+    }
+
+    private void applyCurve(boolean withInit, boolean live) {
         int[] v = activeVals();
         syncWakeCommands();
+        if (ScriptBridge.scriptMode && !live) {
+            // Keep the boot-time Start script in step with the last explicitly applied profile.
+            try { ScriptBridge.writeLauncher(this, "ThorRescreen_Start.sh", startScriptBody()); } catch (Exception ignored) {}
+        }
+        String scriptName = isTopTab ? "ThorRescreen_Apply_Top.sh"
+            : (withInit ? "ThorRescreen_Init_120Hz.sh" : "ThorRescreen_Apply_Bottom.sh");
+        String title = isTopTab ? "Apply Top (ICNA3520) curve"
+            : (withInit ? "Init 120Hz (B9 00) + Bottom curve" : "Apply Bottom (F0=52) curve");
+        int[] exact = isTopTab ? exactTopCurves : exactBottomCurves;
+        if (exact != null) {
+            runPrivileged(nativeBuildExactApplyCmd(exact, isTopTab, withInit), scriptName, title,
+                isTopTab ? "Applied exact Top profile" : (withInit ? "Initialized 120Hz with exact profile" : "Applied exact profile"), live);
+            return;
+        }
         if (isTopTab) {
             String cmd = nativeTopBuildApplyCmd(
                 s(v, 0),
@@ -642,7 +1015,7 @@ public class MainActivity extends Activity {
                 s(v, 5), s(v, 6), s(v, 7), s(v, 8),
                 s(v, 9), s(v, 10), s(v, 11), s(v, 12)
             );
-            runSu(cmd, "Applied Top (ICNA3520) curve");
+            runPrivileged(cmd, scriptName, title, "Applied Top (ICNA3520) curve", live);
         } else {
             String cmd = nativeBuildApplyCmd(
                 s(v, 0),
@@ -651,19 +1024,21 @@ public class MainActivity extends Activity {
                 s(v, 9), s(v, 10), s(v, 11), s(v, 12),
                 withInit
             );
-            runSu(cmd, withInit ? "Initialized 120Hz (B9 00) + curve" : "Applied F0=52 curve");
+            runPrivileged(cmd, scriptName, title, withInit ? "Initialized 120Hz (B9 00) + curve" : "Applied F0=52 curve", live);
         }
     }
 
     private void restore60Hz() {
-        runSu(nativeBuildRestore60Cmd(), "Restored 60Hz (B9 11) + stock curve");
+        runPrivileged(nativeBuildRestore60Cmd(), "ThorRescreen_Restore_60Hz.sh",
+            "Restore 60Hz (B9 11) + stock curve", "Restored 60Hz (B9 11) + stock curve", false);
     }
 
     private void resetStock() {
+        if (isTopTab) exactTopCurves = null; else exactBottomCurves = null;
         int[] v = activeVals();
         for (int i = 0; i < 13; i++) v[i] = 75;
         syncSliders();
-        if (autoBox.isChecked()) applyCurve(false);
+        if (autoBox.isChecked()) applyCurve(false, true);
         else statusText.setText("Sliders reset to stock (75)");
     }
 
@@ -674,7 +1049,15 @@ public class MainActivity extends Activity {
             if (!"/".equals(curDir)) {
                 dirs.add(".. (Parent)");
             }
-            try {
+            if (ScriptBridge.scriptMode) {
+                File[] kids = new File(curDir).listFiles();
+                if (kids != null) {
+                    List<String> names = new ArrayList<>();
+                    for (File k : kids) if (k.isDirectory()) names.add(k.getName());
+                    java.util.Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
+                    dirs.addAll(names);
+                }
+            } else try {
                 Process p = new ProcessBuilder("su", "-c", "ls -1p '" + curDir.replace("'", "'\\''") + "' 2>/dev/null").start();
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                     String line;
@@ -728,7 +1111,9 @@ public class MainActivity extends Activity {
                 }
                 final String next = "/".equals(curDir) ? ("/" + name) : (curDir + "/" + name);
                 new Thread(() -> {
-                    try {
+                    if (ScriptBridge.scriptMode) {
+                        new File(next).mkdirs();
+                    } else try {
                         Process p = new ProcessBuilder("su", "-c", "mkdir -p '" + next.replace("'", "'\\''") + "'").start();
                         p.waitFor();
                     } catch (Exception ignored) {}
@@ -739,7 +1124,7 @@ public class MainActivity extends Activity {
             .show();
     }
 
-    private void saveSh() {
+    private void saveShLegacy() {
         final boolean top = isTopTab;
         final String dir = getSaveDir();
         final EditText input = new EditText(this);
@@ -757,7 +1142,8 @@ public class MainActivity extends Activity {
                 String targetPath = ("/".equals(dir) ? "" : dir) + "/" + name;
 
                 int[] v = activeVals();
-                String script = top
+                int[] exact = top ? exactTopCurves : exactBottomCurves;
+                String script = exact != null ? nativeBuildExactShScript(exact, top) : top
                     ? nativeTopBuildShScript(
                         s(v, 0),
                         s(v, 1), s(v, 2), s(v, 3), s(v, 4),
@@ -770,6 +1156,16 @@ public class MainActivity extends Activity {
                         s(v, 5), s(v, 6), s(v, 7), s(v, 8),
                         s(v, 9), s(v, 10), s(v, 11), s(v, 12)
                     );
+                if (ScriptBridge.scriptMode) {
+                    try {
+                        File out = ScriptBridge.writeScript(this, new File(dir), name, script);
+                        statusText.setText("Saved " + out.getAbsolutePath()
+                            + (top ? "" : " (run it from " + ScriptBridge.RUN_HINT + " to apply)"));
+                    } catch (Exception e) {
+                        statusText.setText("Save failed: " + e.getMessage());
+                    }
+                    return;
+                }
                 File tmp = new File(getCacheDir(), "save_profile.sh");
                 try (FileOutputStream fos = new FileOutputStream(tmp)) {
                     fos.write(script.getBytes(StandardCharsets.UTF_8));
@@ -779,22 +1175,44 @@ public class MainActivity extends Activity {
                 }
                 String safeDir = dir.replace("'", "'\\''");
                 String safeTarget = targetPath.replace("'", "'\\''");
-                runSu(
+                // Not runSu: runSu drops the request while a live apply is in flight.
+                // The root executor is a queue, so the save always runs.
+                statusText.setText("Saving " + targetPath + "...");
+                RescreenService.execRootAsync(
                     "mkdir -p '" + safeDir + "' && cp '" + tmp.getAbsolutePath() + "' '" + safeTarget + "' && chmod 755 '" + safeTarget + "'",
-                    "Saved " + targetPath
+                    err -> runOnUiThread(() -> {
+                        if (err == null) {
+                            scanIntoMediaStore(targetPath);
+                            statusText.setText("Saved " + targetPath);
+                        } else {
+                            statusText.setText("Save failed: " + err);
+                        }
+                    })
                 );
             })
-            .setNeutralButton("Change Folder", (d, w) -> showFolderPicker(dir, this::saveSh))
+            .setNeutralButton("Change Folder", (d, w) -> showFolderPicker(dir, this::saveShLegacy))
             .setNegativeButton("Cancel", null)
             .show();
     }
 
-    private void loadSaved() {
+    /** Files written by root (or by path) are not always indexed; file managers that use MediaStore won't list them until scanned. */
+    private void scanIntoMediaStore(String path) {
+        try {
+            android.media.MediaScannerConnection.scanFile(
+                getApplicationContext(), new String[]{path}, new String[]{"application/x-sh"}, null);
+        } catch (Exception ignored) {}
+    }
+
+    private void loadSavedLegacy() {
         final String dir = getSaveDir();
         statusText.setText("Scanning " + dir + "...");
         new Thread(() -> {
             List<String> files = new ArrayList<>();
-            try {
+            if (ScriptBridge.scriptMode) {
+                File[] kids = new File(dir).listFiles();
+                if (kids != null) for (File k : kids) if (k.isFile() && k.getName().endsWith(".sh")) files.add(k.getName());
+                java.util.Collections.sort(files, String.CASE_INSENSITIVE_ORDER);
+            } else try {
                 String safeDir = dir.replace("'", "'\\''");
                 Process p = new ProcessBuilder("su", "-c", "ls -1 '" + safeDir + "'/*.sh 2>/dev/null").start();
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
@@ -812,7 +1230,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 AlertDialog.Builder dlg = new AlertDialog.Builder(this)
                     .setTitle("Load .sh (" + dir + ")")
-                    .setNeutralButton("Change Folder", (d, w) -> showFolderPicker(dir, this::loadSaved))
+                    .setNeutralButton("Change Folder", (d, w) -> showFolderPicker(dir, this::loadSavedLegacy))
                     .setNegativeButton("Cancel", null);
                 if (items.length == 0) {
                     dlg.setMessage("No .sh files found in " + dir);
@@ -827,20 +1245,201 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    // ------------------------------------------------------------------ system file picker (SAF)
+
+    private static final int REQ_SAVE_SH = 201;
+    private static final int REQ_LOAD_SH = 202;
+    private static final String PREF_LAST_DOC_URI = "last_doc_uri";
+    private String pendingSaveScript;
+    private boolean pendingSaveTop;
+    private boolean pendingLoadTop;
+
+    private String buildProfileScript(boolean top) {
+        int[] v = top ? valsTop : valsBottom;
+        int[] exact = top ? exactTopCurves : exactBottomCurves;
+        if (exact != null) return nativeBuildExactShScript(exact, top);
+        return top
+            ? nativeTopBuildShScript(
+                s(v, 0),
+                s(v, 1), s(v, 2), s(v, 3), s(v, 4),
+                s(v, 5), s(v, 6), s(v, 7), s(v, 8),
+                s(v, 9), s(v, 10), s(v, 11), s(v, 12))
+            : nativeBuildShScript(
+                s(v, 0),
+                s(v, 1), s(v, 2), s(v, 3), s(v, 4),
+                s(v, 5), s(v, 6), s(v, 7), s(v, 8),
+                s(v, 9), s(v, 10), s(v, 11), s(v, 12));
+    }
+
+    private void putInitialUri(Intent i) {
+        String last = getPreferences(MODE_PRIVATE).getString(PREF_LAST_DOC_URI, null);
+        if (last != null && Build.VERSION.SDK_INT >= 26) {
+            try { i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, android.net.Uri.parse(last)); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Save .sh / Save Top .sh: Android's own file manager picks the folder and name. */
+    private void saveSh() {
+        pendingSaveTop = isTopTab;
+        pendingSaveScript = buildProfileScript(pendingSaveTop);
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        // octet-stream so the provider keeps the .sh name instead of appending an extension
+        i.setType("application/octet-stream");
+        i.putExtra(Intent.EXTRA_TITLE, pendingSaveTop ? "apply_top_curve.sh" : "apply_120hz_fix.sh");
+        putInitialUri(i);
+        try {
+            startActivityForResult(i, REQ_SAVE_SH);
+        } catch (Exception e) {
+            saveShLegacy(); // no document picker on this build
+        }
+    }
+
+    /** Load Saved: Android's own file manager picks the .sh file. */
+    private void loadSaved() {
+        pendingLoadTop = isTopTab;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        putInitialUri(i);
+        try {
+            startActivityForResult(i, REQ_LOAD_SH);
+        } catch (Exception e) {
+            loadSavedLegacy();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_SAVE_SH && requestCode != REQ_LOAD_SH) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            statusText.setText(requestCode == REQ_SAVE_SH ? "Save cancelled" : "Load cancelled");
+            return;
+        }
+        final android.net.Uri uri = data.getData();
+        getPreferences(MODE_PRIVATE).edit().putString(PREF_LAST_DOC_URI, uri.toString()).apply();
+        final String label = displayName(uri);
+        if (requestCode == REQ_SAVE_SH) {
+            final String script = pendingSaveScript;
+            final boolean top = pendingSaveTop;
+            new Thread(() -> {
+                String err = null;
+                try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (os == null) throw new Exception("could not open file");
+                    os.write(script.getBytes(StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final String fErr = err;
+                runOnUiThread(() -> statusText.setText(fErr != null ? ("Save failed: " + fErr)
+                    : ("Saved " + label + (ScriptBridge.scriptMode && !top
+                        ? " (run it from " + ScriptBridge.RUN_HINT + " to apply)" : ""))));
+            }).start();
+        } else {
+            final boolean top = pendingLoadTop;
+            new Thread(() -> {
+                String txt = null, err = null;
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new Exception("could not open file");
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0 && bos.size() < 1_000_000) bos.write(buf, 0, n);
+                    txt = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                applyLoadedProfile(txt, err, label, top);
+            }).start();
+        }
+    }
+
+    private String displayName(android.net.Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null) return n;
+            }
+        } catch (Exception ignored) {}
+        return uri.getLastPathSegment();
+    }
+
+    /** Parses a loaded profile (any thread) and applies it to the sliders on the UI thread. */
+    private void applyLoadedProfile(String txt, String readErr, String label, boolean top) {
+        String err = readErr;
+        double[] parsed = null;
+        int[] exact = null;
+        if (err == null) {
+            parsed = top ? nativeTopParseShCurves(txt) : nativeParseShCurves(txt);
+            exact = top ? nativeTopParseShCurvesExact(txt) : nativeParseShCurvesExact(txt);
+            int expected = top ? 60 : 102;
+            if (parsed == null || parsed.length != 13 || exact == null || exact.length != expected) {
+                err = "Not a " + (top ? "Top" : "Bottom") + " profile: " + label
+                    + " (switch to the " + (top ? "Bottom" : "Top") + " tab if it belongs to the other panel)";
+            }
+        }
+        final String fErr = err;
+        final double[] fParsed = parsed;
+        final int[] fExact = exact;
+        runOnUiThread(() -> {
+            if (fErr != null) {
+                statusText.setText("Load failed: " + fErr);
+                return;
+            }
+            if (top != isTopTab) switchTab(top);
+            int[] dst = top ? valsTop : valsBottom;
+            if (top) exactTopCurves = fExact; else exactBottomCurves = fExact;
+            for (int i = 0; i < 13; i++) {
+                dst[i] = Math.max(1, Math.min(100, (int) Math.round(fParsed[i] * 75.0)));
+            }
+            syncSliders();
+            applyAfterLoad(label);
+        });
+    }
+
+    /** Loading a profile applies it at once, whether or not live apply is ticked. */
+    private void applyAfterLoad(String label) {
+        if (ScriptBridge.scriptMode && !ScriptBridge.isBridgeAlive(this)) {
+            syncWakeCommands();
+            statusText.setText("Loaded " + label + ", not applied: the bridge is not running. "
+                + "Tap Apply to write a script, or run ThorRescreen_Start.sh first.");
+            return;
+        }
+        applyCurve(false);
+    }
+
     private void loadShFile(final String targetPath) {
         final boolean top = isTopTab;
         File tmp = new File(getCacheDir(), top ? "loaded_top.sh" : "loaded_120hz.sh");
         new Thread(() -> {
             String err = null;
             double[] parsed = null;
+            int[] exact = null;
             try {
-                Process p = new ProcessBuilder("su", "-c", "cat '" + targetPath.replace("'", "'\\''") + "'").start();
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = p.getInputStream().read(buf)) > 0) fos.write(buf, 0, n);
+                int readCode;
+                if (ScriptBridge.scriptMode) {
+                    // Plain file read; files saved by this app are readable without root.
+                    try (FileInputStream in = new FileInputStream(targetPath); FileOutputStream fos = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                        readCode = 0;
+                    } catch (Exception readErr) {
+                        readCode = 1;
+                    }
+                } else {
+                    Process p = new ProcessBuilder("su", "-c", "cat '" + targetPath.replace("'", "'\\''") + "'").start();
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = p.getInputStream().read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    readCode = p.waitFor();
                 }
-                if (p.waitFor() != 0) err = "Could not read " + targetPath;
+                if (readCode != 0) err = "Could not read " + targetPath
+                    + (ScriptBridge.scriptMode ? " (non-root mode can only read files this app saved)" : "");
                 else {
                     byte[] raw = new byte[(int) tmp.length()];
                     try (FileInputStream fis = new FileInputStream(tmp)) {
@@ -853,25 +1452,28 @@ public class MainActivity extends Activity {
                     }
                     String txt = new String(raw, StandardCharsets.UTF_8);
                     parsed = top ? nativeTopParseShCurves(txt) : nativeParseShCurves(txt);
-                    if (parsed == null || parsed.length != 13) err = "Invalid curve in " + targetPath;
+                    exact = top ? nativeTopParseShCurvesExact(txt) : nativeParseShCurvesExact(txt);
+                    int expected = top ? 60 : 102;
+                    if (parsed == null || parsed.length != 13 || exact == null || exact.length != expected) err = "Invalid curve in " + targetPath;
                 }
             } catch (Exception e) {
                 err = e.getMessage();
             }
             final String fErr = err;
             final double[] fParsed = parsed;
+            final int[] fExact = exact;
             runOnUiThread(() -> {
                 if (fErr != null) {
                     statusText.setText("Load failed: " + fErr);
                     return;
                 }
                 int[] dst = top ? valsTop : valsBottom;
+                if (top) exactTopCurves = fExact; else exactBottomCurves = fExact;
                 for (int i = 0; i < 13; i++) {
                     dst[i] = Math.max(1, Math.min(100, (int) Math.round(fParsed[i] * 75.0)));
                 }
                 syncSliders();
-                if (autoBox.isChecked()) applyCurve(false);
-                else statusText.setText("Loaded " + targetPath);
+                applyAfterLoad(targetPath);
             });
         }).start();
     }
@@ -883,17 +1485,29 @@ public class MainActivity extends Activity {
         final String patchedPath = new File(dir, "dtbo_patched.img").getAbsolutePath();
         final String dtsiPath = new File(dir, "dtbo_patch_commands.dtsi").getAbsolutePath();
 
-        statusText.setText("Pulling & baking DTBO in Rust...");
+        final boolean scriptMode = ScriptBridge.scriptMode;
+        if (scriptMode && (!isValidDtboMagic(new File(stockPath)) || !new File(dir, "dtbo_slot.txt").exists())) {
+            writeScriptAndTell("ThorRescreen_DTBO_Backup.sh", ScriptBridge.dtboBackupScript(this),
+                "Step 1 of Bake DTBO (non-root): this script copies the active dtbo partition into the app folder.\n\n"
+                + "After it finishes, come back and tap Bake DTBO again to build the patched image.", false);
+            return;
+        }
+
+        statusText.setText(scriptMode ? "Baking DTBO in Rust from the saved backup..." : "Pulling & baking DTBO in Rust...");
         new Thread(() -> {
             String msg;
             try {
-                String cmd = "SLOT=$(getprop ro.boot.slot_suffix); dd if=/dev/block/bootdevice/by-name/dtbo${SLOT} of='" + stockPath + "' && chmod 644 '" + stockPath + "'";
-                Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-                int code = p.waitFor();
+                int code = 0;
+                if (!scriptMode) {
+                    String cmd = "SLOT=$(getprop ro.boot.slot_suffix); dd if=/dev/block/bootdevice/by-name/dtbo${SLOT} of='" + stockPath + "' && chmod 644 '" + stockPath + "'";
+                    Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+                    code = p.waitFor();
+                }
                 if (code != 0) {
                     msg = "ERR: su dd failed (exit " + code + ")";
                 } else {
-                    msg = nativeBakeDtbo(
+                    int[] exact = exactBottomCurves;
+                    msg = exact != null ? nativeBakeDtboExact(stockPath, patchedPath, dtsiPath, exact) : nativeBakeDtbo(
                         stockPath, patchedPath, dtsiPath,
                         s(valsBottom, 0),
                         s(valsBottom, 1), s(valsBottom, 2), s(valsBottom, 3), s(valsBottom, 4),
@@ -907,11 +1521,19 @@ public class MainActivity extends Activity {
             final String fMsg = msg;
             runOnUiThread(() -> {
                 statusText.setText(fMsg);
-                new AlertDialog.Builder(this)
+                AlertDialog.Builder b = new AlertDialog.Builder(this)
                     .setTitle("Bake DTBO (Not Flashed)")
-                    .setMessage(fMsg + "\n\nBackup: " + stockPath + "\nDTSI: " + dtsiPath)
-                    .setPositiveButton("OK", null)
-                    .show();
+                    .setMessage(fMsg + "\n\nBackup: " + stockPath + "\nDTSI: " + dtsiPath
+                        + (scriptMode ? "\n\nNon-root: built from the saved backup. If you switched slots or updated firmware, tap Re-dump Stock first." : ""))
+                    .setPositiveButton("OK", null);
+                if (scriptMode) {
+                    b.setNeutralButton("Re-dump Stock", (d, w) -> {
+                        new File(stockPath).delete();
+                        new File(new File(stockPath).getParentFile(), "dtbo_slot.txt").delete();
+                        bakeDtbo();
+                    });
+                }
+                b.show();
             });
         }).start();
     }
@@ -961,6 +1583,14 @@ public class MainActivity extends Activity {
     }
 
     private void flashDtbo(String imgPath, String okMsg) {
+        if (ScriptBridge.scriptMode) {
+            boolean stock = imgPath.endsWith("dtbo_stock.img");
+            writeScriptAndTell(stock ? "ThorRescreen_DTBO_Flash_Stock.sh" : "ThorRescreen_DTBO_Flash_Patched.sh",
+                ScriptBridge.dtboFlashScript(this, stock),
+                (stock ? "Reflash Stock" : "Flash Patched") + " script written. It checks the DTBO magic, the active slot "
+                + "and the partition size before writing, then you reboot.", false);
+            return;
+        }
         String cmd = "SLOT=$(getprop ro.boot.slot_suffix); dd if='" + imgPath + "' of=/dev/block/bootdevice/by-name/dtbo${SLOT} && sync";
         runSu(cmd, okMsg);
     }

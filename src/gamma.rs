@@ -192,6 +192,16 @@ pub fn cmds_to_dt_bytes(cmds: &[Vec<u8>]) -> Vec<u8> {
     cmds.iter().flatten().copied().collect()
 }
 
+/// Shell script that sends `cmds` to `tx_path`. AYN's "Run script as Root" runs every line as a
+/// separate command, so each line carries the full path instead of using a variable.
+pub fn build_sh_script(tx_path: &str, cmds: &[Vec<u8>]) -> String {
+    let mut out = String::from("#!/system/bin/sh\n");
+    for c in cmds {
+        out.push_str(&format!("echo \"{}\" > {tx_path}\n", format_tx_cmd(c)));
+    }
+    out
+}
+
 pub fn parse_sh_curves(contents: &str) -> Result<([u16; 34], [u16; 34], [u16; 34]), String> {
     let mut regs: [Option<Vec<u8>>; 9] = Default::default();
     for line in contents.lines() {

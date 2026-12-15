@@ -37,6 +37,7 @@ $javaFiles = @(
     "$build\gen\com\thor\fix120hz\R.java",
     "$and\src\com\thor\fix120hz\CurveView.java",
     "$and\src\com\thor\fix120hz\RescreenService.java",
+    "$and\src\com\thor\fix120hz\ScriptBridge.java",
     "$and\src\com\thor\fix120hz\MainActivity.java"
 )
 & "$jdk\javac.exe" --release 11 -classpath $androidJar -d "$build\classes" @javaFiles
