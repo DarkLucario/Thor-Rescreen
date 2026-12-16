@@ -369,13 +369,14 @@ public class MainActivity extends Activity {
 
         wakeBox = new CheckBox(this);
         wakeBox.setText("Auto re-apply on screen wake");
-        wakeBox.setChecked(getPreferences(MODE_PRIVATE).getBoolean("reapply_wake", false));
+        wakeBox.setChecked(getPreferences(MODE_PRIVATE).getBoolean("reapply_wake", true));
         wakeBox.setFocusable(true);
         wakeBox.setOnFocusChangeListener((v, hasFocus) ->
             wakeBox.setBackgroundColor(hasFocus ? 0xFF28324A : 0x00000000));
         wakeBox.setOnCheckedChangeListener((b, checked) -> {
             getPreferences(MODE_PRIVATE).edit().putBoolean("reapply_wake", checked).apply();
             syncWakeCommands();
+            pushBridgeProfile();
         });
         root.addView(wakeBox);
 
@@ -486,8 +487,16 @@ public class MainActivity extends Activity {
         updateScriptUi();
         syncWakeCommands();
         if (bgBox.isChecked()) updateBgService(true);
+        else pushBridgeProfile();
         if (!getPreferences(MODE_PRIVATE).contains(PREF_SCRIPT_MODE)) detectRootAndPickMode();
         else if (!ScriptBridge.scriptMode) switchModeIfSuIsGone();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // Live drags don't update the bridge's saved profile; hand it the latest one on leaving.
+        pushBridgeProfile();
     }
 
     @Override
@@ -579,9 +588,10 @@ public class MainActivity extends Activity {
         if (bridgeStatus == null) return;
         boolean alive = ScriptBridge.isBridgeAlive(this);
         bridgeStatus.setText(alive
-            ? "Bridge: RUNNING. Live apply, wake re-apply and Dim Mode work without root."
+            ? "Bridge: RUNNING. Live apply, wake re-apply, 60 Hz switch handling and Dim Mode work without root."
             : "Bridge: not running. Each button writes a script to " + ScriptBridge.scriptsDir(this).getAbsolutePath()
-                + ". For live control, tap Make Start Script and run ThorRescreen_Start.sh (once per boot).");
+                + ". Scripts apply once and are lost when the screen sleeps. To re-apply on wake and live control, "
+                + "tap Make Start Script and run ThorRescreen_Start.sh (once per boot).");
     }
 
     private void openSystemSettings() {
@@ -639,7 +649,51 @@ public class MainActivity extends Activity {
     }
 
     private String startScriptBody() {
-        return ScriptBridge.startScript(this, bottomInitCmd() + "; " + topApplyCmd());
+        return ScriptBridge.startScript(this, bottomInitCmd() + "; " + topApplyCmd(),
+            nativeBuildRestore60Cmd(), true, wakeBox == null || wakeBox.isChecked());
+    }
+
+    /**
+     * Gives a running bridge the current profile, so it re-applies it by itself on wake and after a
+     * firmware refresh-rate switch. Root mode without a bridge starts one in the background.
+     */
+    private void pushBridgeProfile() {
+        final boolean watch = wakeBox == null || wakeBox.isChecked();
+        final String profile = bottomInitCmd() + "; " + topApplyCmd();
+        final String stock60 = nativeBuildRestore60Cmd();
+        final boolean rootMode = !ScriptBridge.scriptMode;
+        final boolean wantRootBridge = rootMode && bgBox != null && bgBox.isChecked();
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            if (ScriptBridge.isBridgeAlive(app) || ScriptBridge.awaitHeartbeat(app, 1500)) {
+                String lines = ScriptBridge.toBridgeLines(profile);
+                if (lines != null) {
+                    ScriptBridge.sendSync(app, "PROFILE\n" + lines + "WATCH " + (watch ? 1 : 0) + "\n", 4000);
+                }
+                return;
+            }
+            if (!wantRootBridge) return;
+            // Root mode: run the same bridge through su, without re-applying the panels now.
+            try {
+                File dir = new File(ScriptBridge.appFilesDir(app), "scripts");
+                dir.mkdirs();
+                File f = new File(dir, "ThorRescreen_Bridge_Root.sh");
+                try (FileOutputStream fos = new FileOutputStream(f, false)) {
+                    fos.write(ScriptBridge.startScript(app, profile, stock60, false, watch)
+                        .getBytes(StandardCharsets.UTF_8));
+                }
+                RescreenService.execRootSync("sh '" + ScriptBridge.rootAppDir(app)
+                    + "/scripts/ThorRescreen_Bridge_Root.sh' >/dev/null 2>&1; true");
+            } catch (Exception ignored) {}
+        }).start();
+    }
+
+    private void stopRootBridge() {
+        if (ScriptBridge.scriptMode) return;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            if (ScriptBridge.isBridgeAlive(app)) ScriptBridge.sendSync(app, "STOP\n", 4000);
+        }).start();
     }
 
     private void makeStartScript() {
@@ -827,8 +881,10 @@ public class MainActivity extends Activity {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 100);
             }
             startForegroundService(svc);
+            pushBridgeProfile();
         } else {
             stopService(svc);
+            stopRootBridge();
         }
     }
 
@@ -997,6 +1053,7 @@ public class MainActivity extends Activity {
     private void applyCurve(boolean withInit, boolean live) {
         int[] v = activeVals();
         syncWakeCommands();
+        if (!live) pushBridgeProfile();
         if (ScriptBridge.scriptMode && !live) {
             // Keep the boot-time Start script in step with the last explicitly applied profile.
             try { ScriptBridge.writeLauncher(this, "ThorRescreen_Start.sh", startScriptBody()); } catch (Exception ignored) {}

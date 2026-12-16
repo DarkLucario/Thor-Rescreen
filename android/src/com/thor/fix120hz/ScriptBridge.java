@@ -99,6 +99,25 @@ public final class ScriptBridge {
         }
     }
 
+    /** True when a bridge was started and has not been stopped (its heartbeat may be stale). */
+    public static boolean bridgeStarted(Context ctx) {
+        return new File(bridgeDir(ctx), "pid").exists();
+    }
+
+    /**
+     * The daemon is frozen while the Thor sleeps, so right after wake its heartbeat can be
+     * minutes old. If it was started, give it a moment to beat again instead of failing.
+     */
+    public static boolean awaitHeartbeat(Context ctx, long timeoutMs) {
+        if (!bridgeStarted(ctx)) return false;
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(150); } catch (InterruptedException ie) { return false; }
+            if (isBridgeAlive(ctx)) return true;
+        }
+        return false;
+    }
+
     /**
      * Converts a root shell command built by the app ("echo '0x..' > tx_cmd; ...") into bridge
      * data lines. Returns null when any part is not a plain DSI packet write.
@@ -126,7 +145,7 @@ public final class ScriptBridge {
         if (ctx == null) ctx = appCtx;
         if (ctx == null) return "Bridge: no context";
         if (lines == null || lines.isEmpty()) return "Bridge: nothing to send";
-        if (!isBridgeAlive(ctx)) {
+        if (!isBridgeAlive(ctx) && !awaitHeartbeat(ctx, 3000)) {
             return "Bridge not running. Run ThorRescreen_Start.sh from " + RUN_HINT + ".";
         }
         File dir = bridgeDir(ctx);
@@ -327,31 +346,87 @@ public final class ScriptBridge {
 
     // ---------------------------------------------------------------- bridge scripts
 
+    /** Root-side copies of the profile the bridge re-applies by itself. */
+    public static final String WAKE_PROFILE = "/data/local/tmp/thor_rescreen_profile.txt";
+    public static final String STOCK60_PROFILE = "/data/local/tmp/thor_rescreen_stock60.txt";
+    public static final String WATCH_FLAG = "/data/local/tmp/thor_rescreen_watch";
+    /** AYN firmware: 0 = RAM bypass (B9 00, refresh setting 120 Hz), 1 = RAM on (B9 11, 60 Hz). */
+    public static final String BYPASS_RAM = "/sys/class/bypass_ram_class/bypass_ram_device/bypass_ram";
+    public static final String BOTTOM_DPMS = "/sys/class/drm/card0-DSI-2/dpms";
+
     static String daemonBody() {
         return ""
             + "#!/system/bin/sh\n"
             + "# Thor Rescreen root bridge. Accepts data only: DSI packets, dim level, undim, stop.\n"
+            + "# It also re-applies the saved profile when the screens wake and when the firmware\n"
+            + "# switches the bottom panel between RAM bypass (120 Hz) and RAM mode (60 Hz).\n"
             + "D=\"$1\"\n"
             + "[ -d \"$D\" ] || exit 1\n"
             + "B_TX=" + BOTTOM_TX + "\n"
             + "T_TX=" + TOP_TX + "\n"
+            + "PROF=" + WAKE_PROFILE + "\n"
+            + "STOCK60=" + STOCK60_PROFILE + "\n"
+            + "WATCH=" + WATCH_FLAG + "\n"
+            + "BRAM=" + BYPASS_RAM + "\n"
+            + "DPMS=" + BOTTOM_DPMS + "\n"
             + dimFunctions()
+            + "# send_file FILE B|T|all: writes validated packet lines from FILE to the panels.\n"
+            + "send_file() {\n"
+            + "  [ -f \"$1\" ] || return 0\n"
+            + "  while read -r op rest; do\n"
+            + "    [ \"$2\" = all ] || [ \"$2\" = \"$op\" ] || continue\n"
+            + "    case \"$rest\" in ''|*[!0-9a-fA-Fx\\ ]*) continue ;; esac\n"
+            + "    if [ \"$op\" = B ]; then echo \"$rest\" > \"$B_TX\" 2>/dev/null\n"
+            + "    elif [ \"$op\" = T ]; then echo \"$rest\" > \"$T_TX\" 2>/dev/null; fi\n"
+            + "  done < \"$1\"\n"
+            + "}\n"
+            + "# The 120 Hz curve is tuned for RAM bypass. In RAM mode it shows at about half\n"
+            + "# brightness, so the stock 60 Hz curve is loaded there instead.\n"
+            + "apply_bottom() {\n"
+            + "  if [ \"$(cat \"$BRAM\" 2>/dev/null)\" = 1 ]; then send_file \"$STOCK60\" B\n"
+            + "  else send_file \"$PROF\" B; fi\n"
+            + "}\n"
             + "echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null\n"
             + "echo $$ > /acct/cgroup.procs 2>/dev/null\n"
             + "OWN=$(stat -c %u:%g \"$D\")\n"
             + "echo $$ > \"$D/pid\"; chown $OWN \"$D/pid\" 2>/dev/null\n"
             + "n=100\n"
+            + "LAST_DS=$(cat \"$DPMS\" 2>/dev/null)\n"
+            + "LAST_BM=$(cat \"$BRAM\" 2>/dev/null)\n"
             + "while :; do\n"
             + "  [ -d \"$D\" ] || exit 0\n"
+            + "  DS=$(cat \"$DPMS\" 2>/dev/null)\n"
+            + "  BM=$(cat \"$BRAM\" 2>/dev/null)\n"
+            + "  if [ \"$DS\" != \"$LAST_DS\" ] || [ \"$BM\" != \"$LAST_BM\" ]; then\n"
+            + "    if [ \"$DS\" = On ] && [ \"$LAST_DS\" != On ]; then\n"
+            + "      # Screens woke: the kernel re-ran the stock panel init, which drops our curves.\n"
+            + "      if [ \"$(cat \"$WATCH\" 2>/dev/null)\" != 0 ]; then\n"
+            + "        sleep 0.5\n"
+            + "        apply_bottom\n"
+            + "        send_file \"$PROF\" T\n"
+            + "      fi\n"
+            + "    elif [ \"$DS\" != Off ] && [ \"$BM\" != \"$LAST_BM\" ]; then\n"
+            + "      # Refresh-rate switch while awake (e.g. a game profile going to 60 Hz).\n"
+            + "      sleep 0.2\n"
+            + "      apply_bottom\n"
+            + "    fi\n"
+            + "    LAST_DS=$DS; LAST_BM=$BM\n"
+            + "  fi\n"
             + "  for f in \"$D\"/queue-*.txt; do\n"
             + "    [ -f \"$f\" ] || continue\n"
-            + "    stop=0; err=0\n"
+            + "    stop=0; err=0; store=0\n"
             + "    while read -r op rest; do\n"
             + "      case \"$op\" in\n"
+            + "        PROFILE)\n"
+            + "          # Following B/T lines replace the saved profile instead of being sent now.\n"
+            + "          store=1; : > \"$PROF.tmp\" ;;\n"
             + "        B|T)\n"
             + "          case \"$rest\" in ''|*[!0-9a-fA-Fx\\ ]*) err=1; continue ;; esac\n"
-            + "          if [ \"$op\" = B ]; then echo \"$rest\" > \"$B_TX\" 2>/dev/null || err=1\n"
+            + "          if [ $store = 1 ]; then echo \"$op $rest\" >> \"$PROF.tmp\"\n"
+            + "          elif [ \"$op\" = B ]; then echo \"$rest\" > \"$B_TX\" 2>/dev/null || err=1\n"
             + "          else echo \"$rest\" > \"$T_TX\" 2>/dev/null || err=1; fi ;;\n"
+            + "        WATCH)\n"
+            + "          case \"$rest\" in 0|1) echo \"$rest\" > \"$WATCH\" ;; *) err=1 ;; esac ;;\n"
             + "        DIM)\n"
             + "          case \"$rest\" in ''|*[!0-9]*) err=1; continue ;; esac\n"
             + "          if [ \"$rest\" -ge 1 ] && [ \"$rest\" -le 100 ]; then dim_on \"$rest\"; else err=1; fi ;;\n"
@@ -360,6 +435,9 @@ public final class ScriptBridge {
             + "        *) err=1 ;;\n"
             + "      esac\n"
             + "    done < \"$f\"\n"
+            + "    if [ $store = 1 ]; then\n"
+            + "      if [ $err = 0 ]; then mv -f \"$PROF.tmp\" \"$PROF\"; else rm -f \"$PROF.tmp\"; fi\n"
+            + "    fi\n"
             + "    if [ $err = 1 ]; then e=\"${f%.txt}.err\"; echo fail > \"$e\"; chown $OWN \"$e\" 2>/dev/null; chmod 666 \"$e\"; fi\n"
             + "    rm -f \"$f\"\n"
             + "    if [ $stop = 1 ]; then rm -f \"$D/alive\" \"$D/pid\"; exit 0; fi\n"
@@ -391,13 +469,41 @@ public final class ScriptBridge {
      * The daemon is written to /data/local/tmp by root, so the app can never change what runs as root.
      */
     public static String startScript(Context ctx, String profileCmds) {
+        return startScript(ctx, profileCmds, null, true, true);
+    }
+
+    /**
+     * @param profileCmds  120 Hz profile (Bottom init + Top), applied now and saved for wake re-apply
+     * @param stock60Cmds  Bottom stock 60 Hz commands, loaded when the firmware switches to RAM mode
+     * @param applyNow     false to only save the profile (root mode starts the bridge in the background)
+     * @param watchWake    initial state of wake re-apply
+     */
+    public static String startScript(Context ctx, String profileCmds, String stock60Cmds,
+                                     boolean applyNow, boolean watchWake) {
         StringBuilder b = new StringBuilder();
         b.append(appDirGuard(ctx));
         b.append("BR=\"$APPDIR/bridge\"\n");
         b.append("mkdir -p \"$BR\"; chown $OWNER \"$BR\" 2>/dev/null\n");
-        if (profileCmds != null && !profileCmds.trim().isEmpty()) {
+        String profLines = toBridgeLines(profileCmds);
+        if (profLines != null) {
+            b.append("cat > ").append(WAKE_PROFILE).append(" <<'THOR_PROFILE_EOF'\n");
+            b.append(profLines).append("THOR_PROFILE_EOF\n");
+        }
+        String stockLines = toBridgeLines(stock60Cmds);
+        if (stockLines != null) {
+            b.append("cat > ").append(STOCK60_PROFILE).append(" <<'THOR_STOCK60_EOF'\n");
+            b.append(stockLines).append("THOR_STOCK60_EOF\n");
+        }
+        b.append("echo ").append(watchWake ? 1 : 0).append(" > ").append(WATCH_FLAG).append('\n');
+        if (applyNow && profileCmds != null && !profileCmds.trim().isEmpty()) {
             b.append("# Saved profile (as of when this script was written)\n");
             b.append(profileCmds.replace("; ", "\n")).append('\n');
+            if (stock60Cmds != null && !stock60Cmds.trim().isEmpty()) {
+                b.append("# Refresh rate set to 60 Hz: the 120 Hz curve would look dim, load stock 60 Hz.\n");
+                b.append("if [ \"$(cat ").append(BYPASS_RAM).append(" 2>/dev/null)\" = 1 ]; then\n");
+                b.append(stock60Cmds.replace("; ", "\n")).append('\n');
+                b.append("fi\n");
+            }
             b.append("echo \"Thor Rescreen: profile applied\"\n");
         }
         b.append(killOldDaemon());

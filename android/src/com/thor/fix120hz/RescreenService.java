@@ -125,7 +125,7 @@ public class RescreenService extends Service {
         android.content.SharedPreferences prefs = getSharedPreferences("MainActivity", MODE_PRIVATE);
         ScriptBridge.scriptMode = prefs.getBoolean("script_mode", ScriptBridge.scriptMode);
         if (wakeBottomCmd.isEmpty() && wakeTopCmd.isEmpty()) {
-            setWakeState(prefs.getBoolean("reapply_wake", false),
+            setWakeState(prefs.getBoolean("reapply_wake", true),
                 prefs.getString("wake_bottom_cmd", ""), prefs.getString("wake_top_cmd", ""));
         }
         running = true;
@@ -141,12 +141,19 @@ public class RescreenService extends Service {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (!reapplyOnWake) return;
-                if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                if (!Intent.ACTION_SCREEN_ON.equals(intent.getAction())) return;
+                // A started bridge watches the panels itself and re-applies on wake
+                // (and after refresh-rate switches), so don't send everything twice.
+                if (ScriptBridge.bridgeStarted(context)) return;
+                // SCREEN_ON can arrive before the kernel finishes the panel's power-on commands,
+                // which would overwrite ours: wait, then apply.
+                ROOT_EXEC.execute(() -> {
+                    try { Thread.sleep(700); } catch (InterruptedException ignored) {}
                     String b = wakeBottomCmd;
                     String t = wakeTopCmd;
-                    if (b != null && !b.isEmpty()) execRootAsync(b, null);
-                    if (t != null && !t.isEmpty()) execRootAsync(t, null);
-                }
+                    if (b != null && !b.isEmpty()) execRootSync(b);
+                    if (t != null && !t.isEmpty()) execRootSync(t);
+                });
             }
         };
         registerReceiver(screenReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));

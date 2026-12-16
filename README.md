@@ -28,6 +28,11 @@ In non-root mode every function writes a script to `Download/ThorRescreen/` that
 
 **Bridge (live control without root):** tap **Make Start Script**, then run `ThorRescreen_Start.sh` once after each boot. It applies your last applied Bottom (with 120 Hz init) and Top profiles and starts a small root helper. While it is running, live apply while dragging, Apply/Init/Restore, Dim Mode and *Auto re-apply on screen wake* work directly from the app. The helper is written to `/data/local/tmp` by the script itself and only accepts data from the app (DSI packets made of hex bytes, a dim level, undim, stop) through the app's private `Android/data` folder. It never runs shell commands sent by the app, and DTBO flashing always goes through a separate script you run yourself. Stop it with **Stop Bridge** or a reboot.
 
+**Sleep/wake and 60 Hz switches:** scripts run from Run Script as Root apply once. When the screens sleep, the kernel re-runs the stock panel init and the curves are lost, so a plain script cannot bring them back. The bridge keeps a copy of your profile in `/data/local/tmp` and watches the panels itself:
+- When the screens wake (`/sys/class/drm/card0-DSI-2/dpms` goes back to On), it re-applies the Bottom and Top profiles. Untick *Auto re-apply on screen wake* to turn this off.
+- When AYN's firmware switches the bottom panel between RAM bypass (120 Hz, `bypass_ram` = 0) and RAM mode (60 Hz, `bypass_ram` = 1), it loads the matching curve: your 120 Hz curve in bypass, the stock 60 Hz curve in RAM mode. The 120 Hz curve is tuned darker to offset bypass mode, so left loaded in RAM mode it shows at about half brightness.
+- The saved profile is updated each time you tap Apply/Init and when you leave the app. On rooted devices the app starts the same helper through `su` while *Keep alive in background* is on.
+
 **Close Thor settings after running a script.** If Thor settings is left open in the background, its screen can get stuck switching between active and paused while the Thor sleeps. Android logs every switch, and within hours the usage history can grow big enough that Android runs out of memory and restarts every 30 seconds or so. Every script this app writes now closes Thor settings and returns to the app when it finishes. If you ran scripts from an older version, swipe Thor settings away from recent apps.
 
 If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloop.sh` to the Thor's Download folder, and right after it boots, run it from Run script as Root (if a restart beats you to it, try again). It renames `/data/system/usagestats/0/daily` to a dated backup and reboots, and Android rebuilds the folder. You lose only the detailed screen-time history; apps, games and saves are not touched.
@@ -57,7 +62,7 @@ Non-Flash vs. Flash DTBO (and Reboots)
 Non-Flash (Live DSI Commands & .sh Scripts):
 Init 120Hz, Apply, Restore 60Hz, Save .sh, and Save Top .sh send MIPI-DSI packets directly to /sys/kernel/debug/dri/0/DSI-2/tx_cmd (Bottom) or DSI-1/tx_cmd (Top) with root (su).
 Takes effect immediately with no reboot and no partition changes.
-Does not persist across reboots or screen sleep/wake: when the panel powers off/on, the kernel's device-tree commands re-run, so you need to tap Init 120Hz (or re-run /data/local/tmp/apply_120hz_fix.sh / /data/local/tmp/apply_top_curve.sh) again.
+Does not persist across reboots or screen sleep/wake on its own: when the panel powers off/on, the kernel's device-tree commands re-run. With the bridge running (or Keep alive on with root), the app re-applies your profile on wake; otherwise tap Init 120Hz (or re-run the saved script) again.
 Flash DTBO (Persistent Bottom Panel Fix):
 Bake DTBO pulls the active dtbo slot (dtbo_stock.img) and patches qcom,mdss-dsi-bypass-ram-command (120 Hz init + your tuned curve) and qcom,mdss-dsi-ram-command (60 Hz stock) into dtbo_patched.img.
 Flash DTBO writes dtbo_patched.img to /dev/block/bootdevice/by-name/dtbo<slot>. A reboot is required for the flashed DTBO to take effect, after which it persists across reboots and sleep/wake cycles.
