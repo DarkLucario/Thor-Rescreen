@@ -3,6 +3,9 @@ Top Panel (ICNA3520) Bottom Panel (CH13726A)
 
 ![Version](https://img.shields.io/badge/version-0.6-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+
+![Thor Rescreen 0.6](docs/screenshot.png)
+
 > This project was developed with AI assistance. Review results before relying on them, and report problems on the Issue Tracker.
 
 Thor Rescreen — Summary
