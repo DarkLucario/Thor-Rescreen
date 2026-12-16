@@ -136,12 +136,14 @@ public class MainActivity extends Activity {
     };
 
     private boolean isTopTab = false;
-    private Button tabBottomBtn;
-    private Button tabTopBtn;
-    private LinearLayout modeRow;
-    private LinearLayout topApplyRow;
-    private Button mode120Btn;
-    private Button mode60Btn;
+    private Button panelBtn;
+    private Button hzBtn;
+    private Button settingsBtn;
+    private Button startBtn;
+    private ScrollView scroll;
+    private LinearLayout sliderPage;
+    private LinearLayout settingsPage;
+    private boolean showingSettings = false;
     private Button dtboBtn;
     /** bars/valLabels 0..12 are the tap controls; 13 is Contrast. */
     private static final int IDX_CONTRAST = 13;
@@ -254,21 +256,11 @@ public class MainActivity extends Activity {
         topStockCurves = nativeTopStockCurves();
         restoreCurves();
 
+        // No title bar: the screen space goes to the curve and sliders.
         ActionBar ab = getActionBar();
-        if (ab != null) {
-            TextView abTitle = new TextView(this);
-            abTitle.setText("Thor Rescreen");
-            abTitle.setTextSize(19f);
-            abTitle.setTextColor(0xFFFFFFFF);
-            abTitle.setGravity(Gravity.CENTER);
-            ab.setDisplayShowCustomEnabled(true);
-            ab.setDisplayShowTitleEnabled(false);
-            ab.setCustomView(abTitle, new ActionBar.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
-            ));
-        }
+        if (ab != null) ab.hide();
 
-        // Pinned header: tabs, 120/60 Hz toggle and status on the left, the curve on the right.
+        // Pinned header: panel and Hz toggles, Settings, Start Script and status on the left, the curve on the right.
         // Only the controls below it scroll, so the curve stays in view while you adjust.
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
@@ -282,22 +274,19 @@ public class MainActivity extends Activity {
         headLeft.setOrientation(LinearLayout.VERTICAL);
         header.addView(headLeft, new LinearLayout.LayoutParams(640, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout tabRow = new LinearLayout(this);
-        tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabBottomBtn = addBtn(tabRow, "Bottom", () -> switchTab(false));
-        tabTopBtn = addBtn(tabRow, "Top", () -> switchTab(true));
-        headLeft.addView(tabRow);
+        // Each button shows the current state and toggles it.
+        LinearLayout headRow1 = new LinearLayout(this);
+        headRow1.setOrientation(LinearLayout.HORIZONTAL);
+        panelBtn = addBtn(headRow1, "", () -> switchTab(!isTopTab));
+        hzBtn = addBtn(headRow1, "", this::onHzButton);
+        hzBtn.setOnLongClickListener(v -> { reapplyCurrent(); return true; });
+        headLeft.addView(headRow1);
 
-        modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        mode120Btn = addBtn(modeRow, "120 Hz (Apply)", () -> setBottomMode(true));
-        mode60Btn = addBtn(modeRow, "60 Hz (Stock)", () -> setBottomMode(false));
-        headLeft.addView(modeRow);
-
-        topApplyRow = new LinearLayout(this);
-        topApplyRow.setOrientation(LinearLayout.HORIZONTAL);
-        addBtn(topApplyRow, "Apply Top", () -> applyCurve(false));
-        headLeft.addView(topApplyRow);
+        LinearLayout headRow2 = new LinearLayout(this);
+        headRow2.setOrientation(LinearLayout.HORIZONTAL);
+        settingsBtn = addBtn(headRow2, "Settings", this::toggleSettings);
+        startBtn = addBtn(headRow2, "Make Start Script", this::makeStartScript);
+        headLeft.addView(headRow2);
 
         statusText = new TextView(this);
         statusText.setText("Ready.");
@@ -310,7 +299,7 @@ public class MainActivity extends Activity {
 
         curveView = new CurveView(this);
         curveView.setFocusable(false);
-        LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(0, 330, 1f);
+        LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(0, 380, 1f);
         cvLp.leftMargin = 20;
         header.addView(curveView, cvLp);
 
@@ -320,7 +309,7 @@ public class MainActivity extends Activity {
         headDiv.setBackgroundColor(0xFF333340);
         screen.addView(headDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(28, 16, 28, 28);
@@ -381,7 +370,7 @@ public class MainActivity extends Activity {
 
                 VSlider sb = new VSlider(this);
                 sb.setAccent(g == 1 ? whiteCols[c] : groupColors[g]);
-                sb.setOnExitDown(() -> autoBox.requestFocus());
+                sb.setOnExitDown(() -> hzBtn.requestFocus());
                 bars[idx] = sb;
                 col.addView(sb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300));
 
@@ -425,13 +414,19 @@ public class MainActivity extends Activity {
 
         TextView sliderHint = new TextView(this);
         sliderHint.setText("75 = stock. Contrast darkens the lows and lifts the highs (black stays black). "
-            + "Controller: Up/Down adjusts, Left/Right picks a slider, A jumps below, Y jumps to the header, L1/R1 switch panel.");
+            + "Hold the Hz button to re-send the current mode. "
+            + "Controller: Up/Down adjusts, Left/Right picks a slider, A or Y jumps to the header buttons, L1/R1 switch panel.");
         sliderHint.setTextSize(12f);
         sliderHint.setTextColor(0xFF8888AA);
         sliderHint.setPadding(4, 8, 4, 0);
         root.addView(sliderHint);
 
-        addDivider(root);
+        // Everything else lives on the Settings page, which takes the sliders' place.
+        sliderPage = root;
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(28, 16, 28, 28);
+        settingsPage = root;
 
         autoBox = new CheckBox(this);
         autoBox.setText("Live apply while dragging");
@@ -499,7 +494,6 @@ public class MainActivity extends Activity {
         scriptRow.addView(bridgeStatus);
         LinearLayout scriptBtns = new LinearLayout(this);
         scriptBtns.setOrientation(LinearLayout.HORIZONTAL);
-        addBtn(scriptBtns, "Make Start Script", this::makeStartScript);
         addBtn(scriptBtns, "Stop Bridge", this::stopBridge);
         scriptRow.addView(scriptBtns);
         root.addView(scriptRow);
@@ -605,6 +599,8 @@ public class MainActivity extends Activity {
     private void updateScriptUi() {
         if (scriptRow == null) return;
         scriptRow.setVisibility(ScriptBridge.scriptMode ? View.VISIBLE : View.GONE);
+        // The start script only matters without root; with root the app starts the bridge itself.
+        if (startBtn != null) startBtn.setVisibility(ScriptBridge.scriptMode ? View.VISIBLE : View.GONE);
         if (ScriptBridge.scriptMode) refreshBridgeStatus();
     }
 
@@ -820,7 +816,7 @@ public class MainActivity extends Activity {
             }
             if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_Y) {
                 // Up/Down belong to the sliders, so Y is the way back to the pinned header.
-                (isTopTab ? topApplyRow.getChildAt(0) : (mode120 ? mode120Btn : mode60Btn)).requestFocus();
+                hzBtn.requestFocus();
                 return true;
             }
         }
@@ -884,18 +880,14 @@ public class MainActivity extends Activity {
 
     private void switchTab(boolean top) {
         isTopTab = top;
-        tabBottomBtn.setEnabled(top);
-        tabTopBtn.setEnabled(!top);
-        modeRow.setVisibility(top ? View.GONE : View.VISIBLE);
-        topApplyRow.setVisibility(top ? View.VISIBLE : View.GONE);
         dtboBtn.setVisibility(top ? View.GONE : View.VISIBLE);
         updateModeUi();
         syncSliders();
         statusText.setText(top
             ? "Top (ICNA3520): 75 = stock. Higher = brighter, lower = darker."
             : (mode120
-                ? "Bottom (CH13726A): 120 Hz mode. Sliders adjust the 120 Hz curve; tap 120 Hz to re-apply."
-                : "Bottom (CH13726A): 60 Hz stock mode. Tap 120 Hz to use the sliders."));
+                ? "Bottom (CH13726A): 120 Hz mode. Sliders adjust the 120 Hz curve."
+                : "Bottom (CH13726A): 60 Hz stock mode. Tap the Hz button for 120 Hz to use the sliders."));
     }
 
     private void refreshPlot() {
@@ -1032,10 +1024,37 @@ public class MainActivity extends Activity {
         else restore60Hz();
     }
 
+    /** Bottom tab: flips 120 Hz / 60 Hz. Top tab: Apply Top (the Top panel has no Hz mode). */
+    private void onHzButton() {
+        if (isTopTab) applyCurve(false);
+        else setBottomMode(!mode120);
+    }
+
+    /** Long-press on the Hz button: send the current mode again without switching. */
+    private void reapplyCurrent() {
+        if (isTopTab) applyCurve(false);
+        else setBottomMode(mode120);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (showingSettings) toggleSettings(); // Back (or B) leaves Settings first
+        else super.onBackPressed();
+    }
+
+    private void toggleSettings() {
+        showingSettings = !showingSettings;
+        scroll.removeAllViews();
+        scroll.addView(showingSettings ? settingsPage : sliderPage);
+        scroll.scrollTo(0, 0);
+        settingsBtn.setText(showingSettings ? "Back to Sliders" : "Settings");
+    }
+
     private void updateModeUi() {
-        if (mode120Btn == null) return;
-        mode120Btn.setSelected(mode120);
-        mode60Btn.setSelected(!mode120);
+        if (hzBtn == null) return;
+        panelBtn.setText(isTopTab ? "Panel: Top" : "Panel: Bottom");
+        hzBtn.setText(isTopTab ? "Apply Top" : (mode120 ? "Bottom: 120 Hz" : "Bottom: 60 Hz (Stock)"));
+        hzBtn.setSelected(!isTopTab && mode120);
         boolean slidersOn = isTopTab || mode120;
         for (VSlider b : bars) if (b != null) b.setEnabled(slidersOn);
     }
