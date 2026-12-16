@@ -30,6 +30,9 @@ public class VSlider extends View {
     private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
     private static final float PAD = 22f;
+    /** How far (px) from the knob's centre a touch still grabs it. */
+    private static final float GRAB_RADIUS = 48f;
+    private float grabOffset;
 
     public VSlider(Context ctx) {
         super(ctx);
@@ -105,13 +108,16 @@ public class VSlider extends View {
         if (!isEnabled()) return false;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                // Keep the ScrollView from stealing a vertical drag.
+                // Only a touch on the knob grabs the slider; anywhere else the swipe scrolls the
+                // page, so scrolling past the sliders can't change them by accident.
+                if (Math.abs(e.getY() - yFor(value)) > GRAB_RADIUS) return false;
+                // Keep the ScrollView from stealing the drag once the knob is held.
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 setPressed(true);
-                setValueInternal(valueAt(e.getY()), true);
+                grabOffset = yFor(value) - e.getY();
                 return true;
             case MotionEvent.ACTION_MOVE:
-                setValueInternal(valueAt(e.getY()), true);
+                setValueInternal(valueAt(e.getY() + grabOffset), true);
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
