@@ -1,18 +1,17 @@
-# Thor Rescreen release 0.5
+# Thor Rescreen release 0.6
 
 This release contains the Android app and helper tools for the AYN Thor display panels.
 
-## What's new in 0.5
+## What's new in 0.6
 
-- Works without root, using AYN's own **Run script as Root** option. Run one start script after each boot for live control.
-- Remembers both panels' sliders, loaded curves and the live apply setting after a restart.
-- Load Saved applies the profile right away, and no longer crashes.
-- Saved `.sh` profiles also work when run through AYN's option.
-- Auto re-apply on screen wake keeps working if Android restarts the background service.
+- Simplified layout: pinned gamma curve and header (Panel toggle, 120 Hz / 60 Hz toggle or Apply Top, Settings page), vertical sliders (Master Bright/Contrast, White, Red, Green, Blue), and Dim Mode removed.
+- Non-root bridge handles sleep/wake re-apply and 60 Hz refresh switches directly, and starts without handing back through Thor settings.
+- Non-root scripts automatically close Thor settings afterwards to prevent AYN's usage-stats bootloop, and `ThorRescreen_Fix_Bootloop.sh` is included for recovery if needed.
 
 ## Files
 
 - `ThorRescreen.apk` — app for editing the top and bottom panel color curves.
+- `ThorRescreen_Fix_Bootloop.sh` — recovery script for the AYN Thor settings usage-stats restart loop.
 - `New120hzCurve.sh` — new 120 Hz color curve for the bottom panel. Open it with Load Saved, or run it from Run script as Root.
 - `apply_120hz_fix.sh` — applies the calibrated 120 Hz profile to the bottom panel.
 - `restore_60hz.sh` — restores the bottom panel's stock 60 Hz profile.
