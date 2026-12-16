@@ -1,0 +1,2 @@
+# Scripts run on the Thor: CRLF would break them.
+*.sh text eol=lf

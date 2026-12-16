@@ -4,7 +4,7 @@
 # Renames (does not delete) the oversized daily usage history, then reboots. Android rebuilds it.
 # Only detailed screen-time history is lost; apps, games and saves are not touched.
 # Each line is a complete command, because Run script as Root runs lines one at a time.
-[ -d /data/system/usagestats/0/daily ] && mv /data/system/usagestats/0/daily /data/system/usagestats/0/daily.bak-$(date +%Y%m%d-%H%M%S)
+[ -d /data/system_ce/0/usagestats/daily ] && mv /data/system_ce/0/usagestats/daily /data/system_ce/0/usagestats_daily.bak-$(date +%Y%m%d-%H%M%S)
 am force-stop com.odin.settings
 sync
 reboot

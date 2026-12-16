@@ -36,7 +36,7 @@ In non-root mode every function writes a script to `Download/ThorRescreen/` that
 
 **Close Thor settings after running a script.** If Thor settings is left open in the background, its screen can get stuck switching between active and paused while the Thor sleeps. Android logs every switch, and within hours the usage history can grow big enough that Android runs out of memory and restarts every 30 seconds or so. Every script this app writes now closes Thor settings and returns to the app when it finishes. If you ran scripts from an older version, swipe Thor settings away from recent apps.
 
-If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloop.sh` to the Thor's Download folder, and right after it boots, run it from Run script as Root (if a restart beats you to it, try again). It renames `/data/system/usagestats/0/daily` to a dated backup and reboots, and Android rebuilds the folder. You lose only the detailed screen-time history; apps, games and saves are not touched.
+If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloop.sh` to the Thor's Download folder, and right after it boots, run it from Run script as Root (if a restart beats you to it, try again). It renames `/data/system_ce/0/usagestats/daily` to a dated backup and reboots, and Android rebuilds the folder. You lose only the detailed screen-time history; apps, games and saves are not touched.
 
 ## Changes since 0.5
 
