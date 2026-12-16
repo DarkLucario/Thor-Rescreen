@@ -210,11 +210,51 @@ public final class ScriptBridge {
         return writeScript(ctx, null, name, "sh '" + rootAppDir(ctx) + "/scripts/" + name + "'\n");
     }
 
+    static final String APP_PKG = "com.thor.fix120hz";
+
+    /** AYN's Thor settings app, which hosts Run script as Root. */
+    public static final String THOR_SETTINGS_PKG = "com.odin.settings";
+
     public static String wrap(String title, String body) {
+        // The body runs in a subshell so an early "exit" still reaches the hand-back below.
         return "#!/system/bin/sh\n"
             + "# Thor Rescreen - " + title + "\n"
             + "# Run from: " + RUN_HINT + "\n"
-            + body + (body.endsWith("\n") ? "" : "\n");
+            + "(\n"
+            + body + (body.endsWith("\n") ? "" : "\n")
+            + ")\n"
+            + "RC=$?\n"
+            + handBack()
+            + "exit $RC\n";
+    }
+
+    /**
+     * Closes Thor settings once the script has finished and returns to this app.
+     *
+     * If Thor settings is left open in the background, its screen can get stuck switching between
+     * resumed and paused (100+ times a second) while the Thor sleeps. Android logs every switch in
+     * usage stats; within hours the daily file grows so large that system_server runs out of
+     * memory at the daily rollover and restarts in a loop. Force-stopping the app ends that.
+     *
+     * The closer runs detached and leaves the app's cgroup first, so the force-stop cannot kill it
+     * (or the bridge, which does the same) before it has finished.
+     */
+    static String handBack() {
+        String closer = ""
+            + "echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null; "
+            + "echo $$ > /acct/cgroup.procs 2>/dev/null; "
+            + "sleep 2; "
+            + "am start -n " + APP_PKG + "/.MainActivity >/dev/null 2>&1; "
+            + "sleep 1; "
+            + "am force-stop " + THOR_SETTINGS_PKG + " >/dev/null 2>&1";
+        return ""
+            + "# Close Thor settings (left open, it can flood usage stats and crash Android).\n"
+            + "echo \"Thor Rescreen: closing Thor settings and returning to the app\"\n"
+            + "if command -v setsid >/dev/null 2>&1; then\n"
+            + "  setsid sh -c '" + closer + "' </dev/null >/dev/null 2>&1 &\n"
+            + "else\n"
+            + "  nohup sh -c '" + closer + "' </dev/null >/dev/null 2>&1 &\n"
+            + "fi\n";
     }
 
     /** A root command string from the app as a standalone script. */

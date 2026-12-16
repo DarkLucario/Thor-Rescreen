@@ -28,6 +28,10 @@ In non-root mode every function writes a script to `Download/ThorRescreen/` that
 
 **Bridge (live control without root):** tap **Make Start Script**, then run `ThorRescreen_Start.sh` once after each boot. It applies your last applied Bottom (with 120 Hz init) and Top profiles and starts a small root helper. While it is running, live apply while dragging, Apply/Init/Restore, Dim Mode and *Auto re-apply on screen wake* work directly from the app. The helper is written to `/data/local/tmp` by the script itself and only accepts data from the app (DSI packets made of hex bytes, a dim level, undim, stop) through the app's private `Android/data` folder. It never runs shell commands sent by the app, and DTBO flashing always goes through a separate script you run yourself. Stop it with **Stop Bridge** or a reboot.
 
+**Close Thor settings after running a script.** If Thor settings is left open in the background, its screen can get stuck switching between active and paused while the Thor sleeps. Android logs every switch, and within hours the usage history can grow big enough that Android runs out of memory and restarts every 30 seconds or so. Every script this app writes now closes Thor settings and returns to the app when it finishes. If you ran scripts from an older version, swipe Thor settings away from recent apps.
+
+If your Thor is already stuck restarting: right after it boots, run a script from Run script as Root that renames `/data/system/usagestats/0/daily` (for example `mv /data/system/usagestats/0/daily /data/system/usagestats/0/daily.bak`) and then reboots. You lose only the detailed screen-time history.
+
 Load Saved in non-root mode can read `.sh` files this app saved; files written by other apps (or a previous install) may be unreadable because of Android scoped storage.
 
 Panel Controls & Curve Structure

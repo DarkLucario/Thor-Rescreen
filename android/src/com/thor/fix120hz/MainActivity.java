@@ -602,7 +602,10 @@ public class MainActivity extends Activity {
             return;
         }
         String msg = what + "\n\nRun this file:\n" + f.getAbsolutePath()
-            + "\n\nfrom " + ScriptBridge.RUN_HINT + ".";
+            + "\n\nfrom " + ScriptBridge.RUN_HINT + "."
+            + "\n\nWhen it finishes, the script closes Thor settings and brings you back here. "
+            + "If Thor settings is still open, swipe it away from recent apps before the Thor sleeps: "
+            + "left open, it can flood Android's usage history until the system keeps restarting.";
         statusText.setText("Script ready: " + f.getName() + " (run it from " + ScriptBridge.RUN_HINT + ")");
         if (quiet || shownScriptHints.contains(f.getName())) return;
         shownScriptHints.add(f.getName());
