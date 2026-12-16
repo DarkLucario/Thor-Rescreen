@@ -3,6 +3,8 @@ Top Panel (ICNA3520) Bottom Panel (CH13726A)
 
 ![Version](https://img.shields.io/badge/version-0.6-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+<a href="https://buymeacoffee.com/darklucario"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
+
 
 ![Thor Rescreen 0.6](docs/screenshot.png)
 
