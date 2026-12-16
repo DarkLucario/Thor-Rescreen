@@ -487,7 +487,8 @@ public final class ScriptBridge {
     /**
      * @param profileCmds  120 Hz profile (Bottom init + Top), applied now and saved for wake re-apply
      * @param stock60Cmds  Bottom RAM bypass + stock curve, loaded while the bottom display runs at 60 Hz
-     * @param applyNow     false to only save the profile (root mode starts the bridge in the background)
+     * @param applyNow     false to only save the profile: root mode starts the bridge in the background
+     *                     through su, so the script is written without the Thor settings hand-back
      * @param watchWake    initial state of wake re-apply
      */
     public static String startScript(Context ctx, String profileCmds, String stock60Cmds,
@@ -527,6 +528,11 @@ public final class ScriptBridge {
         b.append("sleep 1\n");
         b.append("if [ -f \"$BR/alive\" ]; then echo \"Thor Rescreen: bridge running. Return to the app.\";\n");
         b.append("else echo \"Thor Rescreen: bridge did not start\"; exit 1; fi\n");
+        if (!applyNow) {
+            // Root mode starts the bridge in the background through su: no Thor settings to close,
+            // and returning to the app would pull the user back into it.
+            return "#!/system/bin/sh\n# Thor Rescreen - start bridge (root mode)\n" + b;
+        }
         return wrap("Start (apply profile + start bridge)", b.toString());
     }
 
