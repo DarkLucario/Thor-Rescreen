@@ -236,9 +236,12 @@ public final class ScriptBridge {
 
     public static String wrap(String title, String body) {
         // The body runs in a subshell so an early "exit" still reaches the hand-back below.
+        // AYN's runner (pservice) reads one line of output, then closes the pipe and waits. Without
+        // the trap, the next echo kills the script with SIGPIPE before it gets to the hand-back.
         return "#!/system/bin/sh\n"
             + "# Thor Rescreen - " + title + "\n"
             + "# Run from: " + RUN_HINT + "\n"
+            + "trap '' PIPE\n"
             + "(\n"
             + body + (body.endsWith("\n") ? "" : "\n")
             + ")\n"
@@ -255,9 +258,8 @@ public final class ScriptBridge {
      * usage stats; within hours the daily file grows so large that system_server runs out of
      * memory at the daily rollover and restarts in a loop. Force-stopping the app ends that.
      *
-     * The closer runs detached and leaves the runner's cgroup first, like the bridge. The runner can
-     * kill what is still attached to it when the script exits, so the script waits a second to let
-     * the closer get clear. Each step's result goes to HANDBACK_LOG.
+     * The closer runs detached and leaves the runner's cgroup first, like the bridge, and the script
+     * waits a second to let it get clear. Each step's result goes to HANDBACK_LOG.
      */
     static String handBack() {
         return ""
