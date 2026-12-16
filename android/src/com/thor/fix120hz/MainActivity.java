@@ -1013,8 +1013,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * The Bottom 120 Hz / 60 Hz toggle. 120 Hz sends the RAM-bypass init with the tuned curve and
-     * doubles as Apply (tap it again to re-send). 60 Hz is the panel's stock mode and curve.
+     * The Bottom Hz toggle. Tapping flips 120 Hz / 60 Hz; holding re-sends the current mode.
+     * 120 Hz sends the RAM-bypass init with the tuned curve; 60 Hz is the panel's stock mode and curve.
      */
     private void setBottomMode(boolean on120) {
         mode120 = on120;
