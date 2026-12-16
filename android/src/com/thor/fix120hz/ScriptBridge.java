@@ -256,7 +256,9 @@ public final class ScriptBridge {
      * If Thor settings is left open in the background, its screen can get stuck switching between
      * resumed and paused (100+ times a second) while the Thor sleeps. Android logs every switch in
      * usage stats; within hours the daily file grows so large that system_server runs out of
-     * memory at the daily rollover and restarts in a loop. Force-stopping the app ends that.
+     * memory at the daily rollover and restarts in a loop. Closing its screen prevents that. The app
+     * is persistent, so force-stop leaves the screen open; removing its task (what a swipe in recent
+     * apps does) closes it.
      *
      * The closer runs detached and leaves the runner's cgroup first, like the bridge, and the script
      * waits a second to let it get clear. Each step's result goes to HANDBACK_LOG.
@@ -289,19 +291,20 @@ public final class ScriptBridge {
             + "note() { echo \"$(date +%T) $*\" >> \"$L\"; }\n"
             + "# Output is captured, not redirected to the log: system_server may refuse a file it cannot open.\n"
             + "run() { out=$(\"$@\" 2>&1 </dev/null); rc=$?; note \"rc=$rc $* : $out\"; }\n"
-            + "screens() { dumpsys activity activities 2>/dev/null | grep -c \"Hist .*" + THOR_SETTINGS_PKG + "/\"; }\n"
+            + "tasks() { dumpsys activity activities 2>/dev/null | grep \"Hist .*" + THOR_SETTINGS_PKG + "/\""
+            + " | sed -n 's/.* t\\([0-9][0-9]*\\).*/\\1/p' | sort -u; }\n"
             + "note \"context $(cat /proc/self/attr/current 2>/dev/null | tr -d '\\000')\"\n"
             + "echo $$ 2>/dev/null > /sys/fs/cgroup/cgroup.procs; note \"cgroup rc=$?\"\n"
             + "echo $$ 2>/dev/null > /acct/cgroup.procs; note \"acct rc=$?\"\n"
             + "sleep 2\n"
-            + "note \"open screens before: $(screens)\"\n"
+            + "note \"open tasks before: $(tasks | tr '\\n' ' ')\"\n"
             + "run am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " + APP_PKG + "/.MainActivity\n"
             + "sleep 1\n"
             + "for try in 1 2 3; do\n"
-            + "  run am force-stop " + THOR_SETTINGS_PKG + "\n"
+            + "  for t in $(tasks); do run am stack remove \"$t\"; done\n"
             + "  sleep 1\n"
-            + "  left=$(screens); note \"open screens after: $left\"\n"
-            + "  [ \"$left\" = 0 ] && break\n"
+            + "  left=$(tasks | tr '\\n' ' '); note \"open tasks after: $left\"\n"
+            + "  [ -z \"$left\" ] && break\n"
             + "done\n"
             + "note done\n";
     }
