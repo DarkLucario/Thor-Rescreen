@@ -10,8 +10,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.view.Display;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.InputStreamReader;
@@ -35,6 +39,39 @@ public class RescreenService extends Service {
     private static volatile boolean running = false;
 
     private BroadcastReceiver screenReceiver;
+    private DisplayManager.DisplayListener displayListener;
+    private volatile int lastHz = 0;
+
+    /** The bottom screen (CH13726A, 1080x1240), or null. */
+    static Display bottomDisplay(Context ctx) {
+        DisplayManager dm = ctx.getSystemService(DisplayManager.class);
+        if (dm == null) return null;
+        for (Display d : dm.getDisplays()) {
+            Display.Mode m = d.getMode();
+            if (m == null) continue;
+            int w = m.getPhysicalWidth(), h = m.getPhysicalHeight();
+            if ((w == 1080 && h == 1240) || (w == 1240 && h == 1080)) return d;
+        }
+        return null;
+    }
+
+    /** 60 or 120: the bottom display's current refresh rate, rounded to the panel's two modes. */
+    static int bottomHz(Context ctx) {
+        Display d = bottomDisplay(ctx);
+        if (d == null) return 120;
+        return d.getRefreshRate() < 90f ? 60 : 120;
+    }
+
+    /** Tells the bridge when the bottom display changes refresh rate, so it loads the matching curve. */
+    private void reportHz() {
+        final int hz = bottomHz(this);
+        if (hz == lastHz) return;
+        lastHz = hz;
+        final Context app = getApplicationContext();
+        ROOT_EXEC.execute(() -> {
+            if (ScriptBridge.bridgeStarted(app)) ScriptBridge.sendSync(app, "HZ " + hz + "\n", 4000);
+        });
+    }
 
     public interface RootCallback {
         void onDone(String err);
@@ -157,6 +194,17 @@ public class RescreenService extends Service {
             }
         };
         registerReceiver(screenReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
+
+        DisplayManager dm = getSystemService(DisplayManager.class);
+        if (dm != null) {
+            displayListener = new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int displayId) {}
+                @Override public void onDisplayRemoved(int displayId) {}
+                @Override public void onDisplayChanged(int displayId) { reportHz(); }
+            };
+            dm.registerDisplayListener(displayListener, new Handler(Looper.getMainLooper()));
+        }
+        reportHz();
     }
 
     @Override
@@ -174,6 +222,11 @@ public class RescreenService extends Service {
         if (screenReceiver != null) {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
             screenReceiver = null;
+        }
+        if (displayListener != null) {
+            DisplayManager dm = getSystemService(DisplayManager.class);
+            if (dm != null) dm.unregisterDisplayListener(displayListener);
+            displayListener = null;
         }
         super.onDestroy();
     }

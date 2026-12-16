@@ -350,7 +350,12 @@ public final class ScriptBridge {
     public static final String WAKE_PROFILE = "/data/local/tmp/thor_rescreen_profile.txt";
     public static final String STOCK60_PROFILE = "/data/local/tmp/thor_rescreen_stock60.txt";
     public static final String WATCH_FLAG = "/data/local/tmp/thor_rescreen_watch";
-    /** AYN firmware: 0 = RAM bypass (B9 00, refresh setting 120 Hz), 1 = RAM on (B9 11, 60 Hz). */
+    /** Bottom display's current refresh rate ("60" or "120"), reported by the app. */
+    public static final String HZ_FLAG = "/data/local/tmp/thor_rescreen_hz";
+    /**
+     * AYN driver flag for the bottom panel: 1 sends B9 00 (RAM bypass), 0 sends B9 11 (RAM on).
+     * The driver re-sends it on every panel power-up and whenever the refresh setting changes.
+     */
     public static final String BYPASS_RAM = "/sys/class/bypass_ram_class/bypass_ram_device/bypass_ram";
     public static final String BOTTOM_DPMS = "/sys/class/drm/card0-DSI-2/dpms";
 
@@ -368,6 +373,7 @@ public final class ScriptBridge {
             + "STOCK60=" + STOCK60_PROFILE + "\n"
             + "WATCH=" + WATCH_FLAG + "\n"
             + "BRAM=" + BYPASS_RAM + "\n"
+            + "HZF=" + HZ_FLAG + "\n"
             + "DPMS=" + BOTTOM_DPMS + "\n"
             + dimFunctions()
             + "# send_file FILE B|T|all: writes validated packet lines from FILE to the panels.\n"
@@ -380,10 +386,10 @@ public final class ScriptBridge {
             + "    elif [ \"$op\" = T ]; then echo \"$rest\" > \"$T_TX\" 2>/dev/null; fi\n"
             + "  done < \"$1\"\n"
             + "}\n"
-            + "# The 120 Hz curve is tuned for RAM bypass. In RAM mode it shows at about half\n"
-            + "# brightness, so the stock 60 Hz curve is loaded there instead.\n"
+            + "# The 120 Hz curve is darkened to offset RAM bypass at 120 Hz. When the bottom display\n"
+            + "# runs at 60 Hz it shows at about half brightness, so the stock curve is loaded there.\n"
             + "apply_bottom() {\n"
-            + "  if [ \"$(cat \"$BRAM\" 2>/dev/null)\" = 1 ]; then send_file \"$STOCK60\" B\n"
+            + "  if [ \"$(cat \"$HZF\" 2>/dev/null)\" = 60 ] && [ -f \"$STOCK60\" ]; then send_file \"$STOCK60\" B\n"
             + "  else send_file \"$PROF\" B; fi\n"
             + "}\n"
             + "echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null\n"
@@ -406,7 +412,7 @@ public final class ScriptBridge {
             + "        send_file \"$PROF\" T\n"
             + "      fi\n"
             + "    elif [ \"$DS\" != Off ] && [ \"$BM\" != \"$LAST_BM\" ]; then\n"
-            + "      # Refresh-rate switch while awake (e.g. a game profile going to 60 Hz).\n"
+            + "      # The refresh setting changed: the driver just re-sent its own B9 mode.\n"
             + "      sleep 0.2\n"
             + "      apply_bottom\n"
             + "    fi\n"
@@ -427,6 +433,12 @@ public final class ScriptBridge {
             + "          else echo \"$rest\" > \"$T_TX\" 2>/dev/null || err=1; fi ;;\n"
             + "        WATCH)\n"
             + "          case \"$rest\" in 0|1) echo \"$rest\" > \"$WATCH\" ;; *) err=1 ;; esac ;;\n"
+            + "        HZ)\n"
+            + "          case \"$rest\" in\n"
+            + "            60|120) if [ \"$(cat \"$HZF\" 2>/dev/null)\" != \"$rest\" ]; then\n"
+            + "                echo \"$rest\" > \"$HZF\"; [ \"$(cat \"$DPMS\" 2>/dev/null)\" = Off ] || apply_bottom; fi ;;\n"
+            + "            *) err=1 ;;\n"
+            + "          esac ;;\n"
             + "        DIM)\n"
             + "          case \"$rest\" in ''|*[!0-9]*) err=1; continue ;; esac\n"
             + "          if [ \"$rest\" -ge 1 ] && [ \"$rest\" -le 100 ]; then dim_on \"$rest\"; else err=1; fi ;;\n"
@@ -474,7 +486,7 @@ public final class ScriptBridge {
 
     /**
      * @param profileCmds  120 Hz profile (Bottom init + Top), applied now and saved for wake re-apply
-     * @param stock60Cmds  Bottom stock 60 Hz commands, loaded when the firmware switches to RAM mode
+     * @param stock60Cmds  Bottom RAM bypass + stock curve, loaded while the bottom display runs at 60 Hz
      * @param applyNow     false to only save the profile (root mode starts the bridge in the background)
      * @param watchWake    initial state of wake re-apply
      */
@@ -495,15 +507,10 @@ public final class ScriptBridge {
             b.append(stockLines).append("THOR_STOCK60_EOF\n");
         }
         b.append("echo ").append(watchWake ? 1 : 0).append(" > ").append(WATCH_FLAG).append('\n');
+        b.append("echo 120 > ").append(HZ_FLAG).append('\n');
         if (applyNow && profileCmds != null && !profileCmds.trim().isEmpty()) {
             b.append("# Saved profile (as of when this script was written)\n");
             b.append(profileCmds.replace("; ", "\n")).append('\n');
-            if (stock60Cmds != null && !stock60Cmds.trim().isEmpty()) {
-                b.append("# Refresh rate set to 60 Hz: the 120 Hz curve would look dim, load stock 60 Hz.\n");
-                b.append("if [ \"$(cat ").append(BYPASS_RAM).append(" 2>/dev/null)\" = 1 ]; then\n");
-                b.append(stock60Cmds.replace("; ", "\n")).append('\n');
-                b.append("fi\n");
-            }
             b.append("echo \"Thor Rescreen: profile applied\"\n");
         }
         b.append(killOldDaemon());

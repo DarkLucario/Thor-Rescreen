@@ -650,7 +650,16 @@ public class MainActivity extends Activity {
 
     private String startScriptBody() {
         return ScriptBridge.startScript(this, bottomInitCmd() + "; " + topApplyCmd(),
-            nativeBuildRestore60Cmd(), true, wakeBox == null || wakeBox.isChecked());
+            bottomStock60Cmd(), true, wakeBox == null || wakeBox.isChecked());
+    }
+
+    /**
+     * What the bottom panel gets while its display runs at 60 Hz: RAM bypass (as Rescreen keeps it)
+     * with the stock curve, which is the panel's own 60 Hz calibration. The tuned curve is darkened
+     * to offset 120 Hz and would show at about half brightness there.
+     */
+    private String bottomStock60Cmd() {
+        return nativeBuildApplyCmd(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, true);
     }
 
     /**
@@ -660,7 +669,7 @@ public class MainActivity extends Activity {
     private void pushBridgeProfile() {
         final boolean watch = wakeBox == null || wakeBox.isChecked();
         final String profile = bottomInitCmd() + "; " + topApplyCmd();
-        final String stock60 = nativeBuildRestore60Cmd();
+        final String stock60 = bottomStock60Cmd();
         final boolean rootMode = !ScriptBridge.scriptMode;
         final boolean wantRootBridge = rootMode && bgBox != null && bgBox.isChecked();
         final android.content.Context app = getApplicationContext();
@@ -668,7 +677,8 @@ public class MainActivity extends Activity {
             if (ScriptBridge.isBridgeAlive(app) || ScriptBridge.awaitHeartbeat(app, 1500)) {
                 String lines = ScriptBridge.toBridgeLines(profile);
                 if (lines != null) {
-                    ScriptBridge.sendSync(app, "PROFILE\n" + lines + "WATCH " + (watch ? 1 : 0) + "\n", 4000);
+                    ScriptBridge.sendSync(app, "PROFILE\n" + lines + "WATCH " + (watch ? 1 : 0) + "\n"
+                        + "HZ " + RescreenService.bottomHz(app) + "\n", 4000);
                 }
                 return;
             }
