@@ -38,6 +38,14 @@ In non-root mode every function writes a script to `Download/ThorRescreen/` that
 
 If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloop.sh` to the Thor's Download folder, and right after it boots, run it from Run script as Root (if a restart beats you to it, try again). It renames `/data/system/usagestats/0/daily` to a dated backup and reboots, and Android rebuilds the folder. You lose only the detailed screen-time history; apps, games and saves are not touched.
 
+## Changes since 0.5
+
+**App interaction.** Rescreen doesn't change what apps see. Android already runs the bottom display at 120 Hz and reports 8.33 ms frames to apps and emulators on stock firmware. What stock lacks is the panel side: in RAM mode (`B9 11`) the CH13726A only shows about 63 of those frames. Rescreen switches the panel to RAM bypass (`B9 00`) so all 120 reach the screen, and loads a gamma curve tuned for 120 Hz. When a game or emulator (for example Azahar) asks for 60 Hz, the bottom display drops to 60 Hz. The bridge then loads the stock curve, because the 120 Hz curve is darkened on purpose and would show at about half brightness at 60 Hz. When the app returns to 120 Hz, your curve comes back.
+
+**Wake interaction.** When the screens sleep, AYN's driver powers the panels off and on again and re-sends its stock init, so the curves are lost. With the bridge running (non-root), or with *Keep alive in background* on (root), Rescreen watches for the wake and re-applies the Bottom and Top profiles. It also re-applies them when the driver re-sends its own RAM mode after a refresh-rate change. Without the bridge, run your saved script or tap Init 120Hz again after each wake.
+
+**Bootloop fix.** Thor settings, if left open in the background, can get stuck switching between active and paused while the Thor sleeps. That flooded Android's usage history until `system_server` ran out of memory and restarted every 30 seconds or so. Rescreen 0.5's non-root mode sent users into that screen, although Rescreen itself didn't cause the flood. Every script Rescreen writes now closes Thor settings when it finishes, and `release/ThorRescreen_Fix_Bootloop.sh` recovers a Thor that's already looping (see above).
+
 Load Saved in non-root mode can read `.sh` files this app saved; files written by other apps (or a previous install) may be unreadable because of Android scoped storage.
 
 Panel Controls & Curve Structure
