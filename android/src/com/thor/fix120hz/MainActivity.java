@@ -613,7 +613,7 @@ public class MainActivity extends Activity {
         }
         String msg = what + "\n\nRun this file:\n" + f.getAbsolutePath()
             + "\n\nfrom " + ScriptBridge.RUN_HINT + "."
-            + "\n\nWhen it finishes, the script closes Thor settings and brings you back here. "
+            + "\n\nA few seconds after it finishes, the script should bring you back here and close Thor settings. "
             + "If Thor settings is still open, swipe it away from recent apps before the Thor sleeps: "
             + "left open, it can flood Android's usage history until the system keeps restarting.";
         statusText.setText("Script ready: " + f.getName() + " (run it from " + ScriptBridge.RUN_HINT + ")");

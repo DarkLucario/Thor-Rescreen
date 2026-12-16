@@ -1,7 +1,7 @@
 # Thor Rescreen - Oled Panel Controller
 Top Panel (ICNA3520) Bottom Panel (CH13726A)
 
-![Version](https://img.shields.io/badge/version-0.5-blue)
+![Version](https://img.shields.io/badge/version-0.6-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 > This project was developed with AI assistance. Review results before relying on them, and report problems on the Issue Tracker.
 
@@ -34,7 +34,7 @@ In non-root mode every function writes a script to `Download/ThorRescreen/` that
 - When the bottom display runs at 60 Hz, the app tells the bridge, which loads the stock curve (still `B9 00`) instead of your 120 Hz curve. That curve is darkened to offset 120 Hz, so at 60 Hz it shows at about half brightness. Back at 120 Hz your curve is loaded again. This needs *Keep alive in background* on.
 - The saved profile is updated each time you tap Apply/Init and when you leave the app. On rooted devices the app starts the same helper through `su` while *Keep alive in background* is on.
 
-**Close Thor settings after running a script.** If Thor settings is left open in the background, its screen can get stuck switching between active and paused while the Thor sleeps. Android logs every switch, and within hours the usage history can grow big enough that Android runs out of memory and restarts every 30 seconds or so. Every script this app writes now closes Thor settings and returns to the app when it finishes. If you ran scripts from an older version, swipe Thor settings away from recent apps.
+**Close Thor settings after running a script.** If Thor settings is left open in the background, its screen can get stuck switching between active and paused while the Thor sleeps. Android logs every switch, and within hours the usage history can grow big enough that Android runs out of memory and restarts every 30 seconds or so. A few seconds after it finishes, every script this app writes returns to the app and closes Thor settings (result in `/data/local/tmp/thor_handback.log`). If Thor settings is still open, or you ran scripts from an older version, swipe it away from recent apps.
 
 If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloop.sh` to the Thor's Download folder, and right after it boots, run it from Run script as Root (if a restart beats you to it, try again). It renames `/data/system_ce/0/usagestats/daily` to a dated backup and reboots, and Android rebuilds the folder. You lose only the detailed screen-time history; apps, games and saves are not touched.
 
@@ -44,7 +44,7 @@ If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloo
 
 **Wake interaction.** When the screens sleep, AYN's driver powers the panels off and on again and re-sends its stock init, so the curves are lost. With the bridge running (non-root), or with *Keep alive in background* on (root), Rescreen watches for the wake and re-applies the Bottom and Top profiles. It also re-applies them when the driver re-sends its own RAM mode after a refresh-rate change. Without the bridge, run your saved script or tap Init 120Hz again after each wake.
 
-**Bootloop fix.** Thor settings, if left open in the background, can get stuck switching between active and paused while the Thor sleeps. That flooded Android's usage history until `system_server` ran out of memory and restarted every 30 seconds or so. Rescreen 0.5's non-root mode sent users into that screen, although Rescreen itself didn't cause the flood. Every script Rescreen writes now closes Thor settings when it finishes, and `release/ThorRescreen_Fix_Bootloop.sh` recovers a Thor that's already looping (see above).
+**Bootloop fix.** Thor settings, if left open in the background, can get stuck switching between active and paused while the Thor sleeps. That flooded Android's usage history until `system_server` ran out of memory and restarted every 30 seconds or so. Rescreen 0.5's non-root mode sent users into that screen, although Rescreen itself didn't cause the flood. Every script Rescreen writes now closes Thor settings a few seconds after it finishes (if it's still open, swipe it away from recent apps), and `release/ThorRescreen_Fix_Bootloop.sh` recovers a Thor that's already looping (see above).
 
 Load Saved in non-root mode can read `.sh` files this app saved; files written by other apps (or a previous install) may be unreadable because of Android scoped storage.
 

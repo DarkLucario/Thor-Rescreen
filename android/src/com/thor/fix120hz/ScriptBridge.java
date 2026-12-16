@@ -255,25 +255,53 @@ public final class ScriptBridge {
      * usage stats; within hours the daily file grows so large that system_server runs out of
      * memory at the daily rollover and restarts in a loop. Force-stopping the app ends that.
      *
-     * The closer runs detached and leaves the app's cgroup first, so the force-stop cannot kill it
-     * (or the bridge, which does the same) before it has finished.
+     * The closer runs detached and leaves the runner's cgroup first, like the bridge. The runner can
+     * kill what is still attached to it when the script exits, so the script waits a second to let
+     * the closer get clear. Each step's result goes to HANDBACK_LOG.
      */
     static String handBack() {
-        String closer = ""
-            + "echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null; "
-            + "echo $$ > /acct/cgroup.procs 2>/dev/null; "
-            + "sleep 2; "
-            + "am start -n " + APP_PKG + "/.MainActivity >/dev/null 2>&1; "
-            + "sleep 1; "
-            + "am force-stop " + THOR_SETTINGS_PKG + " >/dev/null 2>&1";
         return ""
             + "# Close Thor settings (left open, it can flood usage stats and crash Android).\n"
             + "echo \"Thor Rescreen: closing Thor settings and returning to the app\"\n"
+            + "cat > " + HANDBACK_SCRIPT + " <<'THOR_HANDBACK_EOF'\n"
+            + handBackBody()
+            + "THOR_HANDBACK_EOF\n"
+            + "chmod 700 " + HANDBACK_SCRIPT + "\n"
             + "if command -v setsid >/dev/null 2>&1; then\n"
-            + "  setsid sh -c '" + closer + "' </dev/null >/dev/null 2>&1 &\n"
+            + "  setsid sh " + HANDBACK_SCRIPT + " </dev/null >/dev/null 2>&1 &\n"
             + "else\n"
-            + "  nohup sh -c '" + closer + "' </dev/null >/dev/null 2>&1 &\n"
-            + "fi\n";
+            + "  nohup sh " + HANDBACK_SCRIPT + " </dev/null >/dev/null 2>&1 &\n"
+            + "fi\n"
+            + "sleep 1\n";
+    }
+
+    public static final String HANDBACK_SCRIPT = "/data/local/tmp/thor_handback.sh";
+    public static final String HANDBACK_LOG = "/data/local/tmp/thor_handback.log";
+
+    static String handBackBody() {
+        return ""
+            + "#!/system/bin/sh\n"
+            + "# Thor Rescreen: return to the app, then close Thor settings.\n"
+            + "L=" + HANDBACK_LOG + "\n"
+            + "echo \"$(date) pid=$$ $(id)\" > \"$L\"; chmod 644 \"$L\"\n"
+            + "note() { echo \"$(date +%T) $*\" >> \"$L\"; }\n"
+            + "# Output is captured, not redirected to the log: system_server may refuse a file it cannot open.\n"
+            + "run() { out=$(\"$@\" 2>&1 </dev/null); rc=$?; note \"rc=$rc $* : $out\"; }\n"
+            + "screens() { dumpsys activity activities 2>/dev/null | grep -c \"Hist .*" + THOR_SETTINGS_PKG + "/\"; }\n"
+            + "note \"context $(cat /proc/self/attr/current 2>/dev/null | tr -d '\\000')\"\n"
+            + "echo $$ 2>/dev/null > /sys/fs/cgroup/cgroup.procs; note \"cgroup rc=$?\"\n"
+            + "echo $$ 2>/dev/null > /acct/cgroup.procs; note \"acct rc=$?\"\n"
+            + "sleep 2\n"
+            + "note \"open screens before: $(screens)\"\n"
+            + "run am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n " + APP_PKG + "/.MainActivity\n"
+            + "sleep 1\n"
+            + "for try in 1 2 3; do\n"
+            + "  run am force-stop " + THOR_SETTINGS_PKG + "\n"
+            + "  sleep 1\n"
+            + "  left=$(screens); note \"open screens after: $left\"\n"
+            + "  [ \"$left\" = 0 ] && break\n"
+            + "done\n"
+            + "note done\n";
     }
 
     /** A root command string from the app as a standalone script. */
