@@ -20,7 +20,6 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.File;
@@ -115,6 +114,14 @@ public class MainActivity extends Activity {
     private native double[] nativeTopParseShCurves(String contents);
     private native int[] nativeTopParseShCurvesExact(String contents);
 
+    /** Bottom 120 Hz fix defaults (Reset Sliders on the Bottom tab). */
+    private static final int[] BOTTOM_DEFAULTS = new int[]{
+        75,
+        44, 48, 51, 51,
+        29, 40, 50, 51,
+        36, 44, 51, 52
+    };
+
     private final int[] valsBottom = new int[]{
         75, // master (75 = 1.000 stock)
         44, 48, 51, 51, // R low (1), mid (9), high (19), white (33)
@@ -131,25 +138,27 @@ public class MainActivity extends Activity {
     private boolean isTopTab = false;
     private Button tabBottomBtn;
     private Button tabTopBtn;
-    private Button initBtn;
-    private LinearLayout row2Layout;
-    private LinearLayout row3Layout;
-    private SeekBar[] bars = new SeekBar[13];
-    private TextView[] valLabels = new TextView[13];
+    private LinearLayout modeRow;
+    private LinearLayout topApplyRow;
+    private Button mode120Btn;
+    private Button mode60Btn;
+    private Button dtboBtn;
+    /** bars/valLabels 0..12 are the tap controls; 13 is Contrast. */
+    private static final int IDX_CONTRAST = 13;
+    private final VSlider[] bars = new VSlider[14];
+    private final TextView[] valLabels = new TextView[14];
+    /** 75 = neutral. Stretches each panel's curve around its Mid anchor. */
+    private int contrastBottom = 75;
+    private int contrastTop = 75;
+    /**
+     * Bottom panel mode. true: 120 Hz RAM bypass with the tuned curve (sliders live).
+     * false: 60 Hz stock (B9 11 + stock curve, sliders ignored).
+     */
+    private boolean mode120 = true;
     private CurveView curveView;
     private CheckBox autoBox;
     private CheckBox bgBox;
     private CheckBox wakeBox;
-    private CheckBox dimBox;
-    private SeekBar dimBar;
-    private TextView dimValLabel;
-    // Dim level is a percentage of each panel's saved brightness, not an
-    // assumed shared 0-255 hardware scale.
-    private int dimLevel = 15;
-    private String savedSysBrightness = null;
-    private String savedSysBrightMode = null;
-    private String savedPanel0 = null;
-    private String savedPanel1 = null;
     private TextView statusText;
     private CheckBox scriptBox;
     private LinearLayout scriptRow;
@@ -175,6 +184,8 @@ public class MainActivity extends Activity {
             .putString("vals_top", joinInts(valsTop))
             .putString("exact_bottom", joinInts(exactBottomCurves))
             .putString("exact_top", joinInts(exactTopCurves))
+            .putInt("contrast_bottom", contrastBottom)
+            .putInt("contrast_top", contrastTop)
             .apply();
     }
 
@@ -187,6 +198,9 @@ public class MainActivity extends Activity {
         if (top != null) System.arraycopy(top, 0, valsTop, 0, 13);
         exactBottomCurves = splitInts(p.getString("exact_bottom", null), 102, 0, 1023);
         exactTopCurves = splitInts(p.getString("exact_top", null), 60, 0, 2047);
+        contrastBottom = Math.max(1, Math.min(100, p.getInt("contrast_bottom", 75)));
+        contrastTop = Math.max(1, Math.min(100, p.getInt("contrast_top", 75)));
+        mode120 = p.getBoolean("mode_120", true);
     }
 
     private static String joinInts(int[] v) {
@@ -213,8 +227,22 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    /**
+     * Slider value as a curve factor (75 = 1.000), with the panel's Contrast folded in.
+     * Contrast k = 2^((c - 75) / 50) pivots on Mid: Low / k, High * sqrt(k), White * k. Master and
+     * Mid are unchanged, and tap 0 stays at 0, so black stays black.
+     */
     private double s(int[] v, int idx) {
-        return v[idx] / 75.0;
+        double f = v[idx] / 75.0;
+        int con = (v == valsTop) ? contrastTop : contrastBottom;
+        if (con == 75 || idx == 0) return f;
+        double k = Math.pow(2.0, (con - 75) / 50.0);
+        switch (idx) {
+            case 1: case 5: case 9: return f / k;
+            case 3: case 7: case 11: return f * Math.sqrt(k);
+            case 4: case 8: case 12: return f * k;
+            default: return f;
+        }
     }
 
     @Override
@@ -240,108 +268,168 @@ public class MainActivity extends Activity {
             ));
         }
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(28, 28, 28, 28);
-        scroll.addView(root);
+        // Pinned header: tabs, 120/60 Hz toggle and status on the left, the curve on the right.
+        // Only the controls below it scroll, so the curve stays in view while you adjust.
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setPadding(28, 20, 28, 12);
+        header.setBackgroundColor(0xFF101014);
+
+        LinearLayout headLeft = new LinearLayout(this);
+        headLeft.setOrientation(LinearLayout.VERTICAL);
+        header.addView(headLeft, new LinearLayout.LayoutParams(640, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabBottomBtn = addBtn(tabRow, "Bottom (CH13726A)", () -> switchTab(false));
-        tabTopBtn = addBtn(tabRow, "Top (ICNA3520)", () -> switchTab(true));
-        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        tabLp.bottomMargin = 26;
-        root.addView(tabRow, tabLp);
+        tabBottomBtn = addBtn(tabRow, "Bottom", () -> switchTab(false));
+        tabTopBtn = addBtn(tabRow, "Top", () -> switchTab(true));
+        headLeft.addView(tabRow);
+
+        modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        mode120Btn = addBtn(modeRow, "120 Hz (Apply)", () -> setBottomMode(true));
+        mode60Btn = addBtn(modeRow, "60 Hz (Stock)", () -> setBottomMode(false));
+        headLeft.addView(modeRow);
+
+        topApplyRow = new LinearLayout(this);
+        topApplyRow.setOrientation(LinearLayout.HORIZONTAL);
+        addBtn(topApplyRow, "Apply Top", () -> applyCurve(false));
+        headLeft.addView(topApplyRow);
+
+        statusText = new TextView(this);
+        statusText.setText("Ready.");
+        statusText.setTextSize(13f);
+        statusText.setTextColor(0xFFCCCCDD);
+        statusText.setMaxLines(3);
+        statusText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusText.setPadding(6, 10, 6, 0);
+        headLeft.addView(statusText);
 
         curveView = new CurveView(this);
         curveView.setFocusable(false);
-        LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 300
-        );
-        cvLp.bottomMargin = 16;
-        root.addView(curveView, cvLp);
+        LinearLayout.LayoutParams cvLp = new LinearLayout.LayoutParams(0, 330, 1f);
+        cvLp.leftMargin = 20;
+        header.addView(curveView, cvLp);
 
-        String[] names = new String[]{
-            "Master Brightness",
-            "Red Low", "Red Mid", "Red High", "Red White",
-            "Green Low", "Green Mid", "Green High", "Green White",
-            "Blue Low", "Blue Mid", "Blue High", "Blue White"
-        };
-        String[] sectionTitles = new String[]{
-            "Master Brightness", "White", "Red", "Green", "Blue"
-        };
-        int[][] sectionIndices = new int[][]{
-            new int[]{0},
+        screen.addView(header, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View headDiv = new View(this);
+        headDiv.setBackgroundColor(0xFF333340);
+        screen.addView(headDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 2));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(28, 16, 28, 28);
+        scroll.addView(root);
+        screen.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Tap sliders, stood up like an equalizer: one column per control, grouped by color.
+        String[] groupTitles = new String[]{"Master", "White", "Red", "Green", "Blue"};
+        int[] groupColors = new int[]{0xFFCCCCDD, 0xFFEEEEEE, 0xFFFF6666, 0xFF66DD66, 0xFF66A6FF};
+        int[][] groupIdx = new int[][]{
+            new int[]{0, IDX_CONTRAST},
             new int[]{4, 8, 12},
             new int[]{1, 2, 3},
             new int[]{5, 6, 7},
             new int[]{9, 10, 11}
         };
+        String[][] colNames = new String[][]{
+            new String[]{"Bright", "Contrast"},
+            new String[]{"Red", "Green", "Blue"},
+            new String[]{"Low", "Mid", "High"},
+            new String[]{"Low", "Mid", "High"},
+            new String[]{"Low", "Mid", "High"}
+        };
+        int[] whiteCols = new int[]{0xFFFF5555, 0xFF55DD55, 0xFF5599FF};
 
-        for (int sec = 0; sec < sectionTitles.length; sec++) {
-            if (sec > 0) {
-                addDivider(root);
-            }
-            TextView secHdr = new TextView(this);
-            secHdr.setText(sectionTitles[sec]);
-            secHdr.setTextSize(14f);
-            secHdr.setTextColor(0xFFAAAACC);
-            secHdr.setPadding(0, 2, 0, 6);
-            root.addView(secHdr);
+        LinearLayout sliderPanel = new LinearLayout(this);
+        sliderPanel.setOrientation(LinearLayout.HORIZONTAL);
+        for (int g = 0; g < groupTitles.length; g++) {
+            LinearLayout group = new LinearLayout(this);
+            group.setOrientation(LinearLayout.VERTICAL);
+            group.setPadding(6, 4, 6, 4);
+            GradientDrawable gbg = new GradientDrawable();
+            gbg.setColor(0xFF17171D);
+            gbg.setCornerRadius(12f);
+            group.setBackground(gbg);
 
-            for (int idx : sectionIndices[sec]) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView gh = new TextView(this);
+            gh.setText(groupTitles[g]);
+            gh.setTextSize(14f);
+            gh.setTextColor(groupColors[g]);
+            gh.setGravity(Gravity.CENTER);
+            group.addView(gh);
 
-                TextView lbl = new TextView(this);
-                lbl.setText(names[idx]);
-                lbl.setWidth(360);
-                row.addView(lbl);
+            LinearLayout cols = new LinearLayout(this);
+            cols.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < groupIdx[g].length; c++) {
+                final int idx = groupIdx[g][c];
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                col.setGravity(Gravity.CENTER_HORIZONTAL);
 
                 TextView vLbl = new TextView(this);
-                vLbl.setText(String.valueOf(valsBottom[idx]));
-                vLbl.setWidth(110);
+                vLbl.setGravity(Gravity.CENTER);
+                vLbl.setTextColor(0xFFFFFFFF);
                 valLabels[idx] = vLbl;
-                row.addView(vLbl);
+                col.addView(vLbl, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                SeekBar sb = new SeekBar(this);
-                sb.setMax(99); // 1..100
-                sb.setKeyProgressIncrement(1);
-                sb.setFocusable(true);
-                sb.setProgress(valsBottom[idx] - 1);
-                LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                row.addView(sb, sbLp);
+                VSlider sb = new VSlider(this);
+                sb.setAccent(g == 1 ? whiteCols[c] : groupColors[g]);
+                sb.setOnExitDown(() -> autoBox.requestFocus());
                 bars[idx] = sb;
+                col.addView(sb, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 300));
 
-                sb.setOnFocusChangeListener((v, hasFocus) ->
-                    row.setBackgroundColor(hasFocus ? 0xFF28324A : 0x00000000));
+                TextView nLbl = new TextView(this);
+                nLbl.setText(colNames[g][c]);
+                nLbl.setTextSize(13f);
+                nLbl.setTextColor(0xFFAAAACC);
+                nLbl.setGravity(Gravity.CENTER);
+                col.addView(nLbl, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-                sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                sb.setListener(new VSlider.Listener() {
                     @Override
-                    public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                        if (fromUser) {
-                            int[] cur = activeVals();
-                            if (isTopTab) exactTopCurves = null; else exactBottomCurves = null;
-                            cur[idx] = progress + 1;
-                            valLabels[idx].setText(String.valueOf(cur[idx]));
-                            refreshPlot();
-                            saveCurves();
-                            if (autoBox.isChecked()) requestLiveApply();
+                    public void onValue(VSlider s, int value, boolean fromUser) {
+                        if (!fromUser) return;
+                        if (isTopTab) exactTopCurves = null; else exactBottomCurves = null;
+                        if (idx == IDX_CONTRAST) {
+                            if (isTopTab) contrastTop = value; else contrastBottom = value;
+                        } else {
+                            activeVals()[idx] = value;
                         }
+                        valLabels[idx].setText(String.valueOf(value));
+                        refreshPlot();
+                        saveCurves();
+                        if (autoBox.isChecked()) requestLiveApply();
                     }
-                    @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-                    @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                    @Override
+                    public void onRelease(VSlider s) {
                         if (autoBox.isChecked()) requestLiveApply();
                     }
                 });
-
-                root.addView(row);
+                cols.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
+            group.addView(cols);
+            LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, groupIdx[g].length);
+            gLp.setMargins(4, 0, 4, 0);
+            sliderPanel.addView(group, gLp);
         }
+        root.addView(sliderPanel);
+
+        TextView sliderHint = new TextView(this);
+        sliderHint.setText("75 = stock. Contrast darkens the lows and lifts the highs (black stays black). "
+            + "Controller: Up/Down adjusts, Left/Right picks a slider, A jumps below, Y jumps to the header, L1/R1 switch panel.");
+        sliderHint.setTextSize(12f);
+        sliderHint.setTextColor(0xFF8888AA);
+        sliderHint.setPadding(4, 8, 4, 0);
+        root.addView(sliderHint);
 
         addDivider(root);
 
@@ -380,51 +468,15 @@ public class MainActivity extends Activity {
         });
         root.addView(wakeBox);
 
-        dimLevel = getPreferences(MODE_PRIVATE).getInt("dim_level", 15);
-        dimBox = new CheckBox(this);
-        dimBox.setText("Dim Mode (simulate low brightness)");
-        dimBox.setChecked(false);
-        dimBox.setFocusable(true);
-        dimBox.setOnFocusChangeListener((v, hasFocus) ->
-            dimBox.setBackgroundColor(hasFocus ? 0xFF28324A : 0x00000000));
-        dimBox.setOnCheckedChangeListener((b, checked) -> toggleDimMode(checked));
-        root.addView(dimBox);
+        addDivider(root);
 
-        LinearLayout dimRow = new LinearLayout(this);
-        dimRow.setOrientation(LinearLayout.HORIZONTAL);
-        dimRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView dimLbl = new TextView(this);
-        dimLbl.setText("Dim Level");
-        dimLbl.setWidth(360);
-        dimRow.addView(dimLbl);
-        dimValLabel = new TextView(this);
-        dimValLabel.setText(String.valueOf(dimLevel));
-        dimValLabel.setWidth(110);
-        dimRow.addView(dimValLabel);
-        dimBar = new SeekBar(this);
-        dimBar.setMax(99);
-        dimBar.setKeyProgressIncrement(1);
-        dimBar.setFocusable(true);
-        dimBar.setProgress(Math.max(0, Math.min(99, dimLevel - 1)));
-        dimBar.setOnFocusChangeListener((v, hasFocus) ->
-            dimRow.setBackgroundColor(hasFocus ? 0xFF28324A : 0x00000000));
-        dimBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
-                    dimLevel = progress + 1;
-                    dimValLabel.setText(String.valueOf(dimLevel));
-                    getPreferences(MODE_PRIVATE).edit().putInt("dim_level", dimLevel).apply();
-                    if (dimBox.isChecked()) applyDimBrightness();
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {
-                if (dimBox.isChecked()) applyDimBrightness();
-            }
-        });
-        dimRow.addView(dimBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(dimRow);
+        LinearLayout fileRow = new LinearLayout(this);
+        fileRow.setOrientation(LinearLayout.HORIZONTAL);
+        addBtn(fileRow, "Load Saved", this::loadSaved);
+        addBtn(fileRow, "Save .sh", this::saveSh);
+        addBtn(fileRow, "Reset Sliders", this::resetSliders);
+        dtboBtn = addBtn(fileRow, "DTBO...", this::dtboMenu);
+        root.addView(fileRow);
 
         addDivider(root);
 
@@ -443,45 +495,17 @@ public class MainActivity extends Activity {
         bridgeStatus.setTextSize(13f);
         bridgeStatus.setTextColor(0xFFAAAACC);
         bridgeStatus.setPadding(0, 4, 0, 6);
+        bridgeStatus.setOnClickListener(v -> refreshBridgeStatus()); // tap to re-check
         scriptRow.addView(bridgeStatus);
         LinearLayout scriptBtns = new LinearLayout(this);
         scriptBtns.setOrientation(LinearLayout.HORIZONTAL);
         addBtn(scriptBtns, "Make Start Script", this::makeStartScript);
         addBtn(scriptBtns, "Stop Bridge", this::stopBridge);
-        addBtn(scriptBtns, "Check Bridge", this::refreshBridgeStatus);
-        addBtn(scriptBtns, "Open Settings", this::openSystemSettings);
         scriptRow.addView(scriptBtns);
         root.addView(scriptRow);
 
-        addDivider(root);
-
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        initBtn = addBtn(row1, "Init 120Hz", () -> applyCurve(true));
-        addBtn(row1, "Apply", () -> applyCurve(false));
-        addBtn(row1, "Load Saved", this::loadSaved);
-        addBtn(row1, "Stock", this::resetStock);
-        root.addView(row1);
-
-        row2Layout = new LinearLayout(this);
-        row2Layout.setOrientation(LinearLayout.HORIZONTAL);
-        addBtn(row2Layout, "Restore 60Hz", this::restore60Hz);
-        addBtn(row2Layout, "Save .sh", this::saveSh);
-        addBtn(row2Layout, "Bake DTBO", this::bakeDtbo);
-        addBtn(row2Layout, "Flash DTBO", this::confirmFlashDtbo);
-        root.addView(row2Layout);
-
-        row3Layout = new LinearLayout(this);
-        row3Layout.setOrientation(LinearLayout.HORIZONTAL);
-        addBtn(row3Layout, "Save Top .sh", this::saveSh);
-        root.addView(row3Layout);
-
-        statusText = new TextView(this);
-        statusText.setText("Ready (Rust JNI loaded). Tap 'Init 120Hz' after boot/wake.");
-        statusText.setPadding(0, 14, 0, 0);
-        root.addView(statusText);
-
-        setContentView(scroll);
+        setContentView(screen);
+        updateModeUi();
         switchTab(false);
         bars[0].requestFocus();
         updateScriptUi();
@@ -588,10 +612,10 @@ public class MainActivity extends Activity {
         if (bridgeStatus == null) return;
         boolean alive = ScriptBridge.isBridgeAlive(this);
         bridgeStatus.setText(alive
-            ? "Bridge: RUNNING. Live apply, wake re-apply, 60 Hz switch handling and Dim Mode work without root."
+            ? "Bridge: RUNNING. Live apply, wake re-apply and 60 Hz switch handling work without root. (Tap to re-check.)"
             : "Bridge: not running. Each button writes a script to " + ScriptBridge.scriptsDir(this).getAbsolutePath()
                 + ". Scripts apply once and are lost when the screen sleeps. To re-apply on wake and live control, "
-                + "tap Make Start Script and run ThorRescreen_Start.sh (once per boot).");
+                + "tap Make Start Script and run ThorRescreen_Start.sh (once per boot). (Tap to re-check.)");
     }
 
     private void openSystemSettings() {
@@ -627,7 +651,9 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    /** What the bottom panel should hold: the 120 Hz profile, or stock 60 Hz in 60 Hz mode. */
     private String bottomInitCmd() {
+        if (!mode120) return nativeBuildRestore60Cmd();
         if (exactBottomCurves != null) return nativeBuildExactApplyCmd(exactBottomCurves, false, true);
         return nativeBuildApplyCmd(
             s(valsBottom, 0),
@@ -756,133 +782,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    @Override
-    protected void onDestroy() {
-        if (ScriptBridge.scriptMode) {
-            if (isFinishing() && dimBox != null && dimBox.isChecked() && ScriptBridge.isBridgeAlive(this)) {
-                new Thread(() -> ScriptBridge.sendSync(getApplicationContext(), "UNDIM\n", 4000)).start();
-            }
-            super.onDestroy();
-            return;
-        }
-        if (isFinishing() && dimBox != null && dimBox.isChecked() && savedSysBrightness != null) {
-            String mode = savedSysBrightMode != null ? savedSysBrightMode : "0";
-            StringBuilder restore = new StringBuilder();
-            restore.append("settings put system screen_brightness_mode ").append(mode)
-                   .append("; settings put system screen_brightness ").append(savedSysBrightness);
-            if (savedPanel0 != null) restore.append("; echo ").append(savedPanel0).append(" > /sys/class/backlight/panel0-backlight/brightness");
-            if (savedPanel1 != null) restore.append("; echo ").append(savedPanel1).append(" > /sys/class/backlight/panel1-backlight/brightness");
-            RescreenService.execRootAsync(restore.toString(), null);
-        }
-        super.onDestroy();
-    }
-
-    private void toggleDimMode(boolean enable) {
-        if (ScriptBridge.scriptMode) {
-            if (ScriptBridge.isBridgeAlive(this)) {
-                sendBridgeAsync(enable ? ("DIM " + dimLevel + "\n") : "UNDIM\n",
-                    enable ? ("Dim Mode ON (" + dimLevel + "% of saved brightness, via bridge)")
-                           : "Dim Mode OFF (restored both displays, via bridge)");
-            } else if (enable) {
-                writeScriptAndTell("ThorRescreen_Dim_On.sh", ScriptBridge.dimOnScript(dimLevel),
-                    "Dim Mode ON (" + dimLevel + "%) script written. Run ThorRescreen_Dim_Off.sh to undo.", false);
-                try { ScriptBridge.writeLauncher(this, "ThorRescreen_Dim_Off.sh", ScriptBridge.dimOffScript()); } catch (Exception ignored) {}
-            } else {
-                writeScriptAndTell("ThorRescreen_Dim_Off.sh", ScriptBridge.dimOffScript(),
-                    "Dim Mode OFF script written. It restores the brightness saved by Dim On.", false);
-            }
-            return;
-        }
-        if (enable) {
-            if (savedSysBrightness == null) {
-                new Thread(() -> {
-                    String br = "151", md = "0", p0 = "2417", p1 = "1502";
-                    try {
-                        Process p = new ProcessBuilder("su", "-c",
-                            "settings get system screen_brightness; settings get system screen_brightness_mode; "
-                            + "cat /sys/class/backlight/panel0-backlight/brightness 2>/dev/null; "
-                            + "cat /sys/class/backlight/panel1-backlight/brightness 2>/dev/null"
-                        ).start();
-                        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                            String l1 = r.readLine();
-                            String l2 = r.readLine();
-                            String l3 = r.readLine();
-                            String l4 = r.readLine();
-                            if (l1 != null && !l1.trim().isEmpty() && !"null".equals(l1.trim())) br = l1.trim();
-                            if (l2 != null && !l2.trim().isEmpty() && !"null".equals(l2.trim())) md = l2.trim();
-                            if (l3 != null && !l3.trim().isEmpty()) p0 = l3.trim();
-                            if (l4 != null && !l4.trim().isEmpty()) p1 = l4.trim();
-                        }
-                        p.waitFor();
-                    } catch (Exception ignored) {}
-                    savedSysBrightness = br;
-                    savedSysBrightMode = md;
-                    savedPanel0 = p0;
-                    savedPanel1 = p1;
-                    runOnUiThread(this::applyDimBrightness);
-                }).start();
-            } else {
-                applyDimBrightness();
-            }
-        } else if (savedSysBrightness != null) {
-            String br = savedSysBrightness;
-            String md = savedSysBrightMode != null ? savedSysBrightMode : "0";
-            String p0 = savedPanel0;
-            String p1 = savedPanel1;
-            savedSysBrightness = null;
-            savedSysBrightMode = null;
-            savedPanel0 = null;
-            savedPanel1 = null;
-            StringBuilder restore = new StringBuilder();
-            restore.append("settings put system screen_brightness_mode ").append(md)
-                   .append("; settings put system screen_brightness ").append(br);
-            if (p0 != null) restore.append("; echo ").append(p0).append(" > /sys/class/backlight/panel0-backlight/brightness");
-            if (p1 != null) restore.append("; echo ").append(p1).append(" > /sys/class/backlight/panel1-backlight/brightness");
-            RescreenService.execRootAsync(
-                restore.toString(),
-                err -> runOnUiThread(() -> statusText.setText(
-                    err == null ? ("Dim Mode OFF (restored both displays)") : ("Error: " + err)
-                ))
-            );
-        }
-    }
-
-    private void applyDimBrightness() {
-        if (ScriptBridge.scriptMode) {
-            if (ScriptBridge.isBridgeAlive(this)) {
-                sendBridgeAsync("DIM " + dimLevel + "\n", "Dim Mode ON (" + dimLevel + "% of saved brightness, via bridge)");
-            } else {
-                writeScriptAndTell("ThorRescreen_Dim_On.sh", ScriptBridge.dimOnScript(dimLevel),
-                    "Dim level " + dimLevel + "% saved to script.", true);
-            }
-            return;
-        }
-        int saved0 = parseBrightness(savedPanel0, 2417);
-        int saved1 = parseBrightness(savedPanel1, 1502);
-        int savedSystem = parseBrightness(savedSysBrightness, 151);
-        int dim0 = Math.max(16, Math.round(saved0 * (dimLevel / 100.0f)));
-        int dim1 = Math.max(16, Math.round(saved1 * (dimLevel / 100.0f)));
-        int dimSystem = Math.max(1, Math.round(savedSystem * (dimLevel / 100.0f)));
-        String cmd = "settings put system screen_brightness_mode 0; "
-            + "settings put system screen_brightness " + dimSystem + "; "
-            + "echo " + dim0 + " > /sys/class/backlight/panel0-backlight/brightness 2>/dev/null; "
-            + "echo " + dim1 + " > /sys/class/backlight/panel1-backlight/brightness 2>/dev/null";
-        RescreenService.execRootAsync(
-            cmd,
-            err -> runOnUiThread(() -> statusText.setText(
-                err == null ? ("Dim Mode ON (" + dimLevel + "% of saved brightness)") : ("Error: " + err)
-            ))
-        );
-    }
-
-    private static int parseBrightness(String value, int fallback) {
-        try {
-            return Math.max(1, Integer.parseInt(value));
-        } catch (Exception ignored) {
-            return fallback;
-        }
-    }
-
     private void updateBgService(boolean enable) {
         Intent svc = new Intent(this, RescreenService.class);
         if (enable) {
@@ -919,6 +818,11 @@ public class MainActivity extends Activity {
                 if (!isTopTab) switchTab(true);
                 return true;
             }
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_Y) {
+                // Up/Down belong to the sliders, so Y is the way back to the pinned header.
+                (isTopTab ? topApplyRow.getChildAt(0) : (mode120 ? mode120Btn : mode60Btn)).requestFocus();
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -947,6 +851,7 @@ public class MainActivity extends Activity {
         StateListDrawable sld = new StateListDrawable();
         sld.addState(new int[]{android.R.attr.state_pressed}, pressed);
         sld.addState(new int[]{android.R.attr.state_focused}, focused);
+        sld.addState(new int[]{android.R.attr.state_selected}, activeTab);
         sld.addState(new int[]{-android.R.attr.state_enabled}, activeTab);
         sld.addState(new int[]{}, normal);
         return sld;
@@ -981,13 +886,16 @@ public class MainActivity extends Activity {
         isTopTab = top;
         tabBottomBtn.setEnabled(top);
         tabTopBtn.setEnabled(!top);
-        initBtn.setVisibility(top ? android.view.View.GONE : android.view.View.VISIBLE);
-        row2Layout.setVisibility(top ? android.view.View.GONE : android.view.View.VISIBLE);
-        row3Layout.setVisibility(top ? android.view.View.VISIBLE : android.view.View.GONE);
+        modeRow.setVisibility(top ? View.GONE : View.VISIBLE);
+        topApplyRow.setVisibility(top ? View.VISIBLE : View.GONE);
+        dtboBtn.setVisibility(top ? View.GONE : View.VISIBLE);
+        updateModeUi();
         syncSliders();
         statusText.setText(top
-            ? "Top Screen (ICNA3520 / DSI-1): 75 = Stock. Higher = brighter, lower = darker."
-            : "Bottom Screen (CH13726A / DSI-2): 75 = Stock. Tap 'Init 120Hz' after boot/wake.");
+            ? "Top (ICNA3520): 75 = stock. Higher = brighter, lower = darker."
+            : (mode120
+                ? "Bottom (CH13726A): 120 Hz mode. Sliders adjust the 120 Hz curve; tap 120 Hz to re-apply."
+                : "Bottom (CH13726A): 60 Hz stock mode. Tap 120 Hz to use the sliders."));
     }
 
     private void refreshPlot() {
@@ -1024,9 +932,12 @@ public class MainActivity extends Activity {
     private void syncSliders() {
         int[] v = activeVals();
         for (int i = 0; i < 13; i++) {
-            bars[i].setProgress(Math.max(0, Math.min(99, v[i] - 1)));
+            bars[i].setValue(v[i]);
             valLabels[i].setText(String.valueOf(v[i]));
         }
+        int con = isTopTab ? contrastTop : contrastBottom;
+        bars[IDX_CONTRAST].setValue(con);
+        valLabels[IDX_CONTRAST].setText(String.valueOf(con));
         refreshPlot();
         saveCurves();
     }
@@ -1099,17 +1010,60 @@ public class MainActivity extends Activity {
     }
 
     private void restore60Hz() {
+        // mode120 is already false here, so the wake/bridge profile becomes stock 60 Hz too.
+        syncWakeCommands();
+        pushBridgeProfile();
+        if (ScriptBridge.scriptMode) {
+            try { ScriptBridge.writeLauncher(this, "ThorRescreen_Start.sh", startScriptBody()); } catch (Exception ignored) {}
+        }
         runPrivileged(nativeBuildRestore60Cmd(), "ThorRescreen_Restore_60Hz.sh",
-            "Restore 60Hz (B9 11) + stock curve", "Restored 60Hz (B9 11) + stock curve", false);
+            "Restore 60Hz (B9 11) + stock curve", "60 Hz stock: B9 11 + stock curve (sliders not used)", false);
     }
 
-    private void resetStock() {
+    /**
+     * The Bottom 120 Hz / 60 Hz toggle. 120 Hz sends the RAM-bypass init with the tuned curve and
+     * doubles as Apply (tap it again to re-send). 60 Hz is the panel's stock mode and curve.
+     */
+    private void setBottomMode(boolean on120) {
+        mode120 = on120;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("mode_120", on120).apply();
+        updateModeUi();
+        if (on120) applyCurve(true);
+        else restore60Hz();
+    }
+
+    private void updateModeUi() {
+        if (mode120Btn == null) return;
+        mode120Btn.setSelected(mode120);
+        mode60Btn.setSelected(!mode120);
+        boolean slidersOn = isTopTab || mode120;
+        for (VSlider b : bars) if (b != null) b.setEnabled(slidersOn);
+    }
+
+    /** Bottom: back to the 120 Hz fix defaults. Top: back to stock (75). Contrast back to 75. */
+    private void resetSliders() {
         if (isTopTab) exactTopCurves = null; else exactBottomCurves = null;
         int[] v = activeVals();
-        for (int i = 0; i < 13; i++) v[i] = 75;
+        for (int i = 0; i < 13; i++) v[i] = isTopTab ? 75 : BOTTOM_DEFAULTS[i];
+        if (isTopTab) contrastTop = 75; else contrastBottom = 75;
         syncSliders();
-        if (autoBox.isChecked()) applyCurve(false, true);
-        else statusText.setText("Sliders reset to stock (75)");
+        String what = isTopTab ? "Top sliders reset to stock (75)" : "Bottom sliders reset to the 120 Hz defaults";
+        if (autoBox.isChecked() && (isTopTab || mode120)) applyCurve(false, true);
+        statusText.setText(what);
+    }
+
+    /** Bake and Flash share one button: both are rare, and Flash needs a bake first. */
+    private void dtboMenu() {
+        new AlertDialog.Builder(this)
+            .setTitle("DTBO (Bottom panel, persistent)")
+            .setItems(new String[]{
+                "Bake DTBO (build the patched image, nothing is flashed)",
+                "Flash DTBO / Reflash Stock..."
+            }, (d, which) -> {
+                if (which == 0) bakeDtbo(); else confirmFlashDtbo();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
     }
 
     private void showFolderPicker(final String curDir, final Runnable onChosen) {
@@ -1461,6 +1415,8 @@ public class MainActivity extends Activity {
             if (top != isTopTab) switchTab(top);
             int[] dst = top ? valsTop : valsBottom;
             if (top) exactTopCurves = fExact; else exactBottomCurves = fExact;
+            // A saved profile holds the final curve, so Contrast starts neutral on top of it.
+            if (top) contrastTop = 75; else contrastBottom = 75;
             for (int i = 0; i < 13; i++) {
                 dst[i] = Math.max(1, Math.min(100, (int) Math.round(fParsed[i] * 75.0)));
             }
@@ -1471,13 +1427,20 @@ public class MainActivity extends Activity {
 
     /** Loading a profile applies it at once, whether or not live apply is ticked. */
     private void applyAfterLoad(String label) {
+        // A Bottom profile is a 120 Hz curve: loading one switches the toggle to 120 Hz.
+        boolean toggleOn = !isTopTab && !mode120;
+        if (toggleOn) {
+            mode120 = true;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("mode_120", true).apply();
+            updateModeUi();
+        }
         if (ScriptBridge.scriptMode && !ScriptBridge.isBridgeAlive(this)) {
             syncWakeCommands();
             statusText.setText("Loaded " + label + ", not applied: the bridge is not running. "
-                + "Tap Apply to write a script, or run ThorRescreen_Start.sh first.");
+                + "Tap " + (isTopTab ? "Apply Top" : "120 Hz") + " to write a script, or run ThorRescreen_Start.sh first.");
             return;
         }
-        applyCurve(false);
+        applyCurve(toggleOn);
     }
 
     private void loadShFile(final String targetPath) {

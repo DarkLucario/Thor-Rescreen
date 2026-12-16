@@ -17,22 +17,21 @@ In non-root mode every function writes a script to `Download/ThorRescreen/` that
 
 | Function | Script |
 |---|---|
-| Init 120Hz | `ThorRescreen_Init_120Hz.sh` |
-| Apply (Bottom / Top) | `ThorRescreen_Apply_Bottom.sh` / `ThorRescreen_Apply_Top.sh` |
-| Restore 60Hz | `ThorRescreen_Restore_60Hz.sh` |
-| Dim Mode on / off | `ThorRescreen_Dim_On.sh` / `ThorRescreen_Dim_Off.sh` |
+| 120 Hz (Bottom) | `ThorRescreen_Init_120Hz.sh` |
+| Apply Top | `ThorRescreen_Apply_Top.sh` |
+| 60 Hz (Stock) | `ThorRescreen_Restore_60Hz.sh` |
 | Bake DTBO (step 1: back up the active dtbo) | `ThorRescreen_DTBO_Backup.sh`, then tap Bake DTBO again |
-| Flash DTBO / Reflash Stock | `ThorRescreen_DTBO_Flash_Patched.sh` / `ThorRescreen_DTBO_Flash_Stock.sh` |
-| Save .sh / Save Top .sh | saved to the chosen folder (default `Download/ThorRescreen/`) |
+| DTBO... > Flash DTBO / Reflash Stock | `ThorRescreen_DTBO_Flash_Patched.sh` / `ThorRescreen_DTBO_Flash_Stock.sh` |
+| Save .sh (Bottom or Top, by tab) | saved to the chosen folder (default `Download/ThorRescreen/`) |
 | Start / stop bridge | `ThorRescreen_Start.sh` / `ThorRescreen_Stop.sh` |
 
-**Bridge (live control without root):** tap **Make Start Script**, then run `ThorRescreen_Start.sh` once after each boot. It applies your last applied Bottom (with 120 Hz init) and Top profiles and starts a small root helper. While it is running, live apply while dragging, Apply/Init/Restore, Dim Mode and *Auto re-apply on screen wake* work directly from the app. The helper is written to `/data/local/tmp` by the script itself and only accepts data from the app (DSI packets made of hex bytes, a dim level, undim, stop) through the app's private `Android/data` folder. It never runs shell commands sent by the app, and DTBO flashing always goes through a separate script you run yourself. Stop it with **Stop Bridge** or a reboot.
+**Bridge (live control without root):** tap **Make Start Script**, then run `ThorRescreen_Start.sh` once after each boot. It applies your last applied Bottom (with 120 Hz init) and Top profiles and starts a small root helper. While it is running, live apply while dragging, the 120 Hz / 60 Hz toggle, Apply Top and *Auto re-apply on screen wake* work directly from the app. The helper is written to `/data/local/tmp` by the script itself and only accepts data from the app (DSI packets made of hex bytes, refresh and wake flags, stop) through the app's private `Android/data` folder. It never runs shell commands sent by the app, and DTBO flashing always goes through a separate script you run yourself. Stop it with **Stop Bridge** or a reboot.
 
 **Sleep/wake and 60 Hz switches:** scripts run from Run Script as Root apply once. When the screens sleep, the kernel re-runs the stock panel init and the curves are lost, so a plain script cannot bring them back. The bridge keeps a copy of your profile in `/data/local/tmp` and watches the panels itself:
 - When the screens wake (`/sys/class/drm/card0-DSI-2/dpms` goes back to On), it re-applies the Bottom and Top profiles. Untick *Auto re-apply on screen wake* to turn this off.
 - When the refresh-rate setting changes, AYN's driver re-sends its own RAM mode (`/sys/class/bypass_ram_class/bypass_ram_device/bypass_ram`: 1 = `B9 00`, 0 = `B9 11`). The bridge notices and puts the profile back.
 - When the bottom display runs at 60 Hz, the app tells the bridge, which loads the stock curve (still `B9 00`) instead of your 120 Hz curve. That curve is darkened to offset 120 Hz, so at 60 Hz it shows at about half brightness. Back at 120 Hz your curve is loaded again. This needs *Keep alive in background* on.
-- The saved profile is updated each time you tap Apply/Init and when you leave the app. On rooted devices the app starts the same helper through `su` while *Keep alive in background* is on.
+- The saved profile is updated each time you tap 120 Hz, 60 Hz or Apply Top and when you leave the app. In 60 Hz (Stock) mode the bridge keeps the stock 60 Hz setup instead of your curve. On rooted devices the app starts the same helper through `su` while *Keep alive in background* is on.
 
 **Close Thor settings after running a script.** If Thor settings is left open in the background, its screen can get stuck switching between active and paused while the Thor sleeps. Android logs every switch, and within hours the usage history can grow big enough that Android runs out of memory and restarts every 30 seconds or so. A few seconds after it finishes, every script this app writes returns to the app and closes Thor settings (result in `/data/local/tmp/thor_handback.log`). If Thor settings is still open, or you ran scripts from an older version, swipe it away from recent apps.
 
@@ -42,7 +41,7 @@ If your Thor is already stuck restarting: copy `release/ThorRescreen_Fix_Bootloo
 
 **App interaction.** Rescreen doesn't change what apps see. Android already runs the bottom display at 120 Hz and reports 8.33 ms frames to apps and emulators on stock firmware. What stock lacks is the panel side: in RAM mode (`B9 11`) the CH13726A only shows about 63 of those frames. Rescreen switches the panel to RAM bypass (`B9 00`) so all 120 reach the screen, and loads a gamma curve tuned for 120 Hz. When a game or emulator (for example Azahar) asks for 60 Hz, the bottom display drops to 60 Hz. The bridge then loads the stock curve, because the 120 Hz curve is darkened on purpose and would show at about half brightness at 60 Hz. When the app returns to 120 Hz, your curve comes back.
 
-**Wake interaction.** When the screens sleep, AYN's driver powers the panels off and on again and re-sends its stock init, so the curves are lost. With the bridge running (non-root), or with *Keep alive in background* on (root), Rescreen watches for the wake and re-applies the Bottom and Top profiles. It also re-applies them when the driver re-sends its own RAM mode after a refresh-rate change. Without the bridge, run your saved script or tap Init 120Hz again after each wake.
+**Wake interaction.** When the screens sleep, AYN's driver powers the panels off and on again and re-sends its stock init, so the curves are lost. With the bridge running (non-root), or with *Keep alive in background* on (root), Rescreen watches for the wake and re-applies the Bottom and Top profiles. It also re-applies them when the driver re-sends its own RAM mode after a refresh-rate change. Without the bridge, run your saved script or tap 120 Hz again after each wake.
 
 **Bootloop fix.** Thor settings, if left open in the background, can get stuck switching between active and paused while the Thor sleeps. That flooded Android's usage history until `system_server` ran out of memory and restarted every 30 seconds or so. Rescreen 0.5's non-root mode sent users into that screen, although Rescreen itself didn't cause the flood. The bug is in AYN's stock Thor settings app, so leaving that screen open while the Thor sleeps could trigger it on any Thor, with or without Rescreen (we've only seen it on one so far). It turned up in our testing because Thor settings was left open in the background while the Thor slept for a couple of hours. Every script Rescreen writes now closes Thor settings a few seconds after it finishes (if it's still open, swipe it away from recent apps), and `release/ThorRescreen_Fix_Bootloop.sh` recovers a Thor that's already looping (see above).
 
@@ -59,9 +58,13 @@ Greens: Green Low, Green Mid, Green High
 Blues: Blue Low, Blue Mid, Blue High
 Bottom (CH13726A, 34 taps 0..33): Smooth raised-cosine blend across Low (tap 1) → Mid (tap 9) → High (tap 19) → White (tap 33) (tap 0 fixed at 0).
 Top (ICNA3520, 20 taps 0..19): Hardware registers (`9f=0x0a`, `0xb9..0xbe`) are converted into non-inverted brightness space (`2047 - reg[19 - j]`). Its curve blends across Low (tap 0) → Mid (tap 9) → White (tap 19). The Top panel does not show a High control because its curve uses no separate High anchor.
-Stock Settings & 120 Hz Defaults
-Stock (75 on all sliders):
-Tapping Stock resets all sliders on the active tab to 75 (1.000 stock factory curve: R60/G60/B60 on Bottom, ICNA_STOCK on Top).
+Layout
+The curve and the header (panel tabs, the Bottom 120 Hz / 60 Hz toggle, status) stay pinned at the top while the rest scrolls. The sliders stand vertically, one column per control, grouped Master (Bright, Contrast), White, Red, Green and Blue. Controller: Up/Down adjusts, Left/Right picks a slider, A jumps below the sliders, Y jumps back to the header, L1/R1 switch panels.
+Contrast: 75 = neutral. It pivots on the Mid anchor: Low is divided by k, High multiplied by sqrt(k) and White by k, where k = 2^((Contrast - 75) / 50). Master and Mid don't change and tap 0 stays at 0, so black stays black. Loading a saved profile resets Contrast to 75, because the profile already holds the final curve.
+120 Hz / 60 Hz toggle (Bottom)
+120 Hz (Apply): sends the RAM-bypass init (B9 00) with the tuned curve, and the sliders adjust it live. Tap it again to re-send it (this replaces Init 120Hz and Apply).
+60 Hz (Stock): sends B9 11 with the stock factory curve (R60/G60/B60). The sliders are greyed out because they don't apply in this mode (this replaces Restore 60Hz and Stock). Loading a Bottom profile switches back to 120 Hz.
+Reset Sliders puts the Bottom sliders back to the 120 Hz defaults below and the Top sliders back to 75. DTBO... holds Bake DTBO and Flash DTBO.
 Bottom 120 Hz Fix Defaults:
 Master = 75 | Whites = 51 / 51 / 52 | Reds = 44 / 48 / 51 | Greens = 29 / 40 / 50 | Blues = 36 / 44 / 51
 Corrects the green tint and brightness jump caused by switching CH13726A into 120 Hz (B9 00) mode.
@@ -69,13 +72,13 @@ Corrects the green tint and brightness jump caused by switching CH13726A into 12
 
 Non-Flash vs. Flash DTBO (and Reboots)
 Non-Flash (Live DSI Commands & .sh Scripts):
-Init 120Hz, Apply, Restore 60Hz, Save .sh, and Save Top .sh send MIPI-DSI packets directly to /sys/kernel/debug/dri/0/DSI-2/tx_cmd (Bottom) or DSI-1/tx_cmd (Top) with root (su).
+120 Hz, 60 Hz (Stock), Apply Top and Save .sh send MIPI-DSI packets directly to /sys/kernel/debug/dri/0/DSI-2/tx_cmd (Bottom) or DSI-1/tx_cmd (Top) with root (su).
 Takes effect immediately with no reboot and no partition changes.
-Does not persist across reboots or screen sleep/wake on its own: when the panel powers off/on, the kernel's device-tree commands re-run. With the bridge running (or Keep alive on with root), the app re-applies your profile on wake; otherwise tap Init 120Hz (or re-run the saved script) again.
+Does not persist across reboots or screen sleep/wake on its own: when the panel powers off/on, the kernel's device-tree commands re-run. With the bridge running (or Keep alive on with root), the app re-applies your profile on wake; otherwise tap 120 Hz (or re-run the saved script) again.
 Flash DTBO (Persistent Bottom Panel Fix):
 Bake DTBO pulls the active dtbo slot (dtbo_stock.img) and patches qcom,mdss-dsi-bypass-ram-command (120 Hz init + your tuned curve) and qcom,mdss-dsi-ram-command (60 Hz stock) into dtbo_patched.img.
 Flash DTBO writes dtbo_patched.img to /dev/block/bootdevice/by-name/dtbo<slot>. A reboot is required for the flashed DTBO to take effect, after which it persists across reboots and sleep/wake cycles.
-Reflash Stock (inside the Flash DTBO dialog) flashes dtbo_stock.img back to the active dtbo slot to undo the DTBO patch (reboot required).
+Reflash Stock (DTBO... > Flash DTBO) flashes dtbo_stock.img back to the active dtbo slot to undo the DTBO patch (reboot required).
 Warning: Flashing DTBO
 
 Flashing a dtbo partition carries risk. A bad, corrupted, or incompatible DTBO image can cause a bootloop or blank screen (soft-brick).
@@ -85,8 +88,8 @@ Back up dtbo_stock.img off-device before flashing so you can restore it from boo
 System 120 Hz / 60 Hz Toggle Limitation
 The stock Android 120 Hz / 60 Hz display toggle cannot properly regulate switching the bottom panel back to 60 Hz once the 120 Hz mode (B9 00) or patched DTBO is active.
 To return the bottom screen to 60 Hz:
-Temporarily (until reboot/sleep): Tap Restore 60Hz in the app.
-Permanently: Open Flash DTBO → Reflash Stock, then reboot.
+Temporarily (until reboot/sleep): Tap 60 Hz (Stock) in the app.
+Permanently: Open DTBO... → Flash DTBO → Reflash Stock, then reboot.
 
 Fix for the **green tint** and **brightness jump** on the AYN Thor's secondary (bottom) 3.92" 1080×1240 AMOLED panel (`ChipWealth CH13726A`) when running in **120 Hz RAM-bypass mode (`B9 00`)**.
 
