@@ -1,12 +1,21 @@
 [package]
 name = "thor-120hz"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "AYN Thor CH13726A 120Hz RAM-bypass gamma tuner and DTBO patcher"
 
 [lib]
 name = "thor_120hz"
 crate-type = ["rlib", "cdylib"]
+
+# The app ships this one as libthor_color.so.
+[[bin]]
+name = "thor_color"
+path = "src/bin/thor_color.rs"
+
+[[bin]]
+name = "thor-120hz"
+path = "src/main.rs"
 
 [profile.release]
 opt-level = "z"

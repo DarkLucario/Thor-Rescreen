@@ -12,6 +12,11 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import com.thor.fix120hz.access.RootShell;
+import com.thor.fix120hz.access.ScriptBridge;
+import com.thor.fix120hz.control.PanelControl;
+import com.thor.fix120hz.control.Prefs;
+import com.thor.fix120hz.curve.NativeLib;
 
 /**
  * "Keep alive in background": re-applies the curves when the screens wake, if no bridge does it.

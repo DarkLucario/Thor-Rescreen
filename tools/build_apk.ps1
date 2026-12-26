@@ -52,6 +52,8 @@ import zipfile
 with zipfile.ZipFile(r'$build\base.apk', 'a') as z:
     z.write(r'$build\dex\classes.dex', 'classes.dex')
     z.write(r'$build\apk\lib\arm64-v8a\libthor_120hz.so', 'lib/arm64-v8a/libthor_120hz.so')
+    # A program, not a library. Android only installs files with a library's name.
+    z.write(r'$native\target\aarch64-linux-android\release\thor_color', 'lib/arm64-v8a/libthor_color.so')
 "
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

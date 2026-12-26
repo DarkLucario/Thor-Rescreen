@@ -71,13 +71,15 @@ nothing. That explains "the same slider feels different on each screen."
 
 Fixed in `scale_icna_curve_3pt` (`native/src/top_panel.rs`):
 
-- The sliders sit on the same grays on both panels. Default points: top 1 / 9 / 17 / 19, bottom
-  1 / 9 / 19 / 33. They can be moved by dragging the lines on the graph.
+- The sliders sit on the same grays on both panels. Default points: top 6 / 9 / 17, bottom
+  1 / 9 / 19 / 33 (until 0.7 the top used 1 / 9 / 17 / 19). They can be moved by dragging the lines on the graph.
 - Each tap is scaled in proportion to its own value (`stock / factor`), so a slider step is the same
   share of the curve on both panels.
 - All sliders at 75 reproduce the factory curve exactly on both panels; tests in `native/src/tests.rs` check this.
 - Limit: the top's brightest taps are close to 0 (brightest), so White on the top can brighten a lot
-  but darken only about 1%.
+  but darken only about 1%. Since taps 18 and 19 change nothing visible, 0.8 removed the top's White
+  sliders. Tap 17 (High) can darken to level 69. Taps 1 to 5 hold only 2 to 22, too coarse for one-step
+  changes, so Low moved from tap 1 to tap 6.
 
 ### Near-black flicker
 
@@ -187,6 +189,17 @@ compositor loaded every mode (`StcQdcmImpl::Init(): Get 4 modes in mode list` fo
 for the bottom). The edited GC tables showed on both screens: the top lost red, the bottom lost blue.
 Unmounting and restarting again restored the stock look. Each restart took about 6 s.
 
+**Fifth test (2026-12-26): it can change only chosen grays.** On a chart of 12 numbered grays, with the
+panels' own curves left as they were:
+
+| Screen | Table | Grays seen to change | Grays seen unchanged |
+| --- | --- | --- | --- |
+| Top | Red lowered by up to 45% above gray 192 | 208, 224, 240, 255 | 32 to 192 |
+| Bottom | Green lowered by up to 40% between grays 92 and 164 | 112, 128, 144 | 32 to 80, 176 to 255 |
+
+So this reaches the top's bright grays, where the panel's own taps 18 and 19 change nothing visible.
+Judged by eye. The undo put the original files back, compared byte for byte.
+
 **Proven recipe** (root):
 
 1. Edit the `PostBlendGC` blob(s): decode, change `enable` and `lutR` / `lutG` / `lutB` (1024 values,
@@ -199,13 +212,46 @@ Unmounting and restarting again restored the stock look. Each restart took about
 Both panels use their files while running `DISPLAY_P3`, so the bottom falls back to an entry it does
 have. Which entry it picks still needs checking, so edit all of them for now.
 
-### Next steps
+### Live, without a restart (2026-12-26)
 
-- Build a 1024-step gray/RGB control in the app on top of the panel curve. That
-  means generating the GC tables, writing the edited files, and re-mounting them at boot from the
-  start script.
-- Also worth checking: whether switching Android's color mode makes the compositor re-apply the
-  blocks without a restart.
+The tables can be changed while the picture runs, by asking the display service itself. The app's software
+curve does this (`native/src/bin/thor_color.rs`).
+
+- `/vendor/lib64/libsdm-disp-vndapis.so` has `disp_api_init`, `disp_api_get_display_info`,
+  `disp_api_set_global_gclut_config` and `disp_api_deinit`. The service takes them only from root and
+  system programs. Run as root with `LD_LIBRARY_PATH=/apex/com.android.vndk.v33/lib64:/vendor/lib64`.
+- The table is 1024 values (0..1023) each for red, green and blue. Switching it off is the same call with
+  "enable" 0 and no table.
+- **The screens have two sets of numbers.** For the information call the top is 0 and the bottom 1; for the
+  color calls the top is 0 and the bottom **3**.
+- The service has only four places for programs, so always end with `disp_api_deinit`. The table stays.
+- The service took each change in 0.3 to 1.5 ms. The display driver's `SDE_DSPP_GC_V1` went from 0 to a
+  table and back to 0 on both screens, with the same service still running.
+- The table is still there after a refresh-rate change and after leaving the app. After sleep the top's was
+  gone for a moment, so the bridge sends both again; a restart clears them.
+- The table can't make white brighter: that is already the highest value.
+
+### The library's other controls (2026-12-26)
+
+The same library has more. "Tried" means a call was made on a Thor and the driver's value followed.
+
+| Control | On the Thor |
+|---|---|
+| Hue, color, brightness, contrast (`global_pa_config`) | **Tried, works on both screens**, about 0.6 ms a call. Ranges: hue -180 to 180, color and contrast -1 to 1, brightness -255 to 255. AYN's own setting for the top is hue -2 and color 0.18; the bottom has none |
+| Sharpness (`global_de_config`) | **The service takes it** and reads it back. The effect on the picture has not been confirmed |
+| Color temperature (`global_color_balance`) | In the library, not tried |
+| Skin, sky and foliage colors; six separate color zones | In the library, and the driver lists the hardware for both screens. Not tried |
+| 3D color table, color matrix, separate table for incoming gamma | The driver lists them. Not tried |
+| Dithering, local tone mapping, sunlight visibility, content-adaptive backlight | In the library, not tried. AYN's settings switch some of it off |
+| Backlight level, saved display modes, eye comfort, subpixel rendering, test pattern, screen capture | In the library, not tried. Android or AYN's settings already cover the first three |
+
+- The hue-and-color call has a struct of 24 bytes: flags, hue (int), color, brightness, contrast, color threshold (floats).
+- **Switching it off (`enable` 0) leaves the last values in the driver.** To undo, set the old values again.
+- After sleep the driver starts from AYN's values, so the bridge sends the sliders again.
+
+**Do not write the table to the display driver directly.** A program that shared the service's connection and
+made its own driver commits was accepted in check-only mode, but the real commits turned the top pink and the
+bottom off, and the Thor restarted. The likely cause, not proven, is a clash with the running service.
 
 ## 4. Findings of 26 December 2026
 
@@ -214,4 +260,4 @@ have. Which entry it picks still needs checking, so edit all of them for now.
 - **Stock DTBO.** On the firmware before 11 December 2026, slots a and b held the same DTBO. Next to the DTBO of the 11 December 2026 firmware, only one device-tree setting differs, `qcom,quec-refresh-60hz` of the ICNA3520 (top) panel: 2006 before, 2004 since. The signature differs too.
 - **AYN's script runner keeps 255 characters** of a row; see the correction in section 3.
 - **Why a game drops the display to 60 Hz, and how to stop it.** Android's "match content frame rate" setting lets a game's own request change the refresh rate. With `cmd display set-match-content-frame-rate-pref 0` (never), Vampire Survivors still asked for 60 Hz but both displays stayed at 120. `1` is the default and allows the drop again. That command doesn't store the value; the secure setting `match_content_frame_rate` does, so Rescreen's *Keep 120 Hz in games* sets both. Check the result in `/sys/kernel/debug/dri/0/state` (readable over ADB): Android's own `dumpsys display` keeps saying 120 for the bottom display.
-- **A flashed DTBO holds the curve without Rescreen.** After Flash DTBO and a restart, the bottom panel's `qcom,mdss-dsi-ram-command` and `qcom,mdss-dsi-bypass-ram-command` in the live device tree were exactly the baked ones. Reflash Stock and a restart brought the originals back.
+- **A flashed DTBO holds the curve without Rescreen.** After Flash DTBO and a restart, the bottom panel's `qcom,mdss-dsi-ram-command` and `qcom,mdss-dsi-bypass-ram-command` in the live device tree were exactly the baked ones. Flash stock curve and a restart brought the originals back.

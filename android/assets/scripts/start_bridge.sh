@@ -11,6 +11,11 @@ rm -f "$BR"/queue-*
 ##if APPLY_NOW
 echo APPLY >> "$BR/queue-0.txt"
 ##end
+## The helper for software curves comes from the installed app, where only Android can write.
+COLOR=/data/local/tmp/thor_rescreen_color
+APK=$(pm path com.thor.fix120hz </dev/null 2>/dev/null | head -n 1); APK="${APK#package:}"
+rm -f "$COLOR"
+cp "${APK%/*}/lib/arm64/libthor_color.so" "$COLOR" 2>/dev/null && chmod 700 "$COLOR"
 DAEMON=/data/local/tmp/thor_rescreen_bridge.sh
 cat > "$DAEMON" <<'THOR_BRIDGE_EOF'
 @BRIDGE_DAEMON@

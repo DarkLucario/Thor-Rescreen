@@ -36,14 +36,14 @@ powershell -ExecutionPolicy Bypass -File tools/test.ps1
 This runs everything on the PC in a few seconds:
 
 - **Rust** (`native/src/tests.rs`, `dtbo.rs`): curves, packets, profile parsing, DTBO patching, point-to-gray labels.
-- **App** (`android/test/`): scripts against AYN's limits, sliders, edits, Undo, saving and loading, the generated root scripts, and what the bridge accepts. No JUnit: any method in `AppTests` whose name starts with `test` runs.
+- **App** (`android/test/`): scripts against AYN's limits, sliders, edits, Undo, saving and loading, the generated root scripts, and what the bridge accepts. No JUnit: `AppTests` runs every method whose name starts with `test` in `CurveTests`, `SoftwareTests`, `CalibrationTests` and `ScriptTests`.
 - **Desktop tuner** (`desktop/test_live_tuner.py`): the same slider curves as the app.
 
 The screen itself has no automated tests. After changing it, check on a device or emulator:
 
 - Drag a curve, move a slider, tap Stock, then Undo each step. Sliders and lines must move together.
 - Restart the app: curves and sliders are as you left them.
-- For each of the three curves: save a profile, change the curve and load it again. The other two must not change.
+- For each of the five curves: save a profile, change the curve and load it again. The others must not change.
 - Look at `ThorRescreen_Start.sh` in `Android/data/com.thor.fix120hz/files/scripts/`, and at `bridge/saved.txt` next to it.
 
 An emulator has no Thor panels, so it can check the UI and the generated scripts but not the result on screen.
@@ -63,10 +63,10 @@ cargo build --manifest-path native/Cargo.toml --release --target aarch64-linux-a
 1. Raise `versionCode` and `versionName` in `android/AndroidManifest.xml`, `version` in `native/Cargo.toml`, and the badge in `README.md`.
 2. Build the APK.
 3. Update "What's new" in `release/README.md`, and `docs/TEST_RESULTS.md`.
-4. Refresh the files in `release/`:
+4. Collect the release in `out/release/`, and copy the APK to `release/`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/make_release.ps1
 ```
 
-Don't edit the other files in `release/`: they are copies.
+Everything in `out/release/` is a copy, ready to attach on GitHub. Edit the originals.

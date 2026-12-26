@@ -1,24 +1,49 @@
-# Thor Rescreen release 0.7
+# Thor Rescreen release 0.8
 
 This release contains the Android app and helper tools for the AYN Thor display panels.
 
-![Thor Rescreen](screenshot.png)
+![Thor Rescreen](../docs/screenshot.png)
+
+## What's new in 0.8
+
+### New
+
+- **Software editor.** Each screen has a second curve, edited the same way and live, that reaches every gray, including the Top's brightest ones. The app opens with it; the **Software** button in the top-right corner switches to the panel's own curve. It has its own five profiles per screen.
+- **Picture sliders**: brightness, contrast, color, hue and sharpness for each screen, on the display chip itself. 50 is AYN's setting. Sharpness is experimental: the display service takes it, but its effect hasn't been judged by eye.
+- **Refresh** runs AYN's own OLED pixel refresh whenever you want.
+- **Controller:** LB/RB go along the curve's points, LT and RT both swap the screens, X changes the color, holding Y moves 5 at a time, and B jumps from the curve or a slider to the toolbar.
+
+### Improved
+
+- **Every slider goes from 0 to 100.** 0 is the darkest that gray can go and 100 the brightest, so nothing jumps back, sticks or needs a limit mark. Factory is 75 on the panel's curve and 100 on the software curve. Your saved curves stay exactly as they were; only the slider numbers can differ.
+- **Calibrate** changes only the grays of the level you're on, no longer gets stuck at the panel's limit or between two steps, and works on software curves.
+- **Smoother dragging without root.** The bridge follows edits up to 25 times a second instead of 5.
+- **Top screen:** Low now changes something at every few steps. The White sliders are gone from its panel curve: they changed nothing visible. All and Contrast use Low, Mid and High there.
+- **Stock only resets what you're editing.** Only **Settings > Flash DTBO** flashes anything, and it says what each choice does: **Flash my curve** or **Flash stock curve**.
+- **More room:** Android's status bar and swipe-up bar are hidden while the app is open. Swipe in from the top or bottom edge to show them.
+- **Nearest** is on the left, and the curve no longer lights up when it has focus.
+- The [project README](https://github.com/DarkLucario/Thor-Rescreen#bake-back-up-and-flash) explains baking, the backup and flashing step by step.
+
+### For developers
+
+- The app's code is in four packages (`curve`, `ui`, `control`, `access`) and its tests in four classes, by subject. Code that existed twice was merged.
+- `release/` holds only the APK and these notes. `tools/make_release.ps1` collects the rest in `out/release/`.
 
 ## What's new in 0.7
 
 ### New
 
 - **60 Hz curve.** The bottom panel's 60 Hz mode can be tuned too. It has its own curve and undo, and is baked into the DTBO.
-- **Profiles**, in the top-right corner: five for the Top, five for the Bottom at 120 Hz and five for the Bottom at 60 Hz. Each is also a script you can run without the app.
+- **Profiles**: five for the Top, five for the Bottom at 120 Hz and five for the Bottom at 60 Hz. Each is also a script you can run without the app.
 - **60 Hz without the app.** When the display drops to 60 Hz, the bridge loads your 60 Hz curve, and your 120 Hz curve again afterwards, even with the app closed or stopped.
 - **Keep 120 Hz in games**, in Settings, stops games from dropping the screens to 60 Hz.
 - **Peek** shows the factory curve while you edit. Tap again for yours.
-- **Stock** puts everything back to factory and offers to write the original DTBO back. It replaces Reset, All to 75 and Fold.
+- **Stock** puts the curve back to factory. It replaces Reset, All to 75 and Fold.
 
 ### Improved
 
 - **The sliders are part of the curve.** Drag a line and its slider follows, and the other way round. Your curves stay as they were; only the slider numbers change.
-- **Even slider steps on both panels.** 75 is factory everywhere, and a step means the same on the Top and the Bottom.
+- **Even slider steps on both panels.** 75 is factory on both.
 - **One bridge script, and it never changes with your curves.** The app no longer writes a script for every button; Bake and Flash DTBO go through the bridge.
 - **Every script follows the limits of AYN's runner**: one row, under 1024 characters, with its command in the first 255. The app won't write one that doesn't.
 
@@ -45,7 +70,7 @@ This release contains the Android app and helper tools for the AYN Thor display 
 
 ### Tests
 
-All 59 automated tests pass. `TEST_RESULTS.md` lists them, the checks on a Thor, and **what hasn't been tested**, such as root mode.
+All 72 automated tests pass. `TEST_RESULTS.md` lists them, the checks on a Thor, and **what hasn't been tested**, such as root mode.
 
 ## Updating
 

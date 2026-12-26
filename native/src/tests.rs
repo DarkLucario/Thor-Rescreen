@@ -320,7 +320,7 @@ fn slider_curves_match_the_shared_test_data() {
 /// Each slider owns one point: it moves that one fully and the other sliders' points not at all.
 #[test]
 fn each_app_slider_owns_one_point() {
-    for (top, n, own) in [(false, 34, [1, 9, 19, 33]), (true, 20, [1, 9, 17, 19])] {
+    for (top, n, own) in [(false, 34, [1, 9, 19, 33]), (true, 20, [6, 9, 17, 19])] {
         let w = slider_weights(top);
         assert_eq!(w.len(), 4 * n);
         for s in 0..4 {
@@ -333,5 +333,72 @@ fn each_app_slider_owns_one_point() {
             let sum: f64 = (0..4).map(|s| w[s * n + i]).sum();
             assert!((sum - 1.0).abs() < 1e-9, "point {i} follows the sliders by {sum}");
         }
+    }
+}
+
+/// The factory software curve is a table that changes nothing, and one point only moves what is around it.
+#[test]
+fn software_table() {
+    use crate::software::{parse_args, stock, table, Picture, Screen, POINTS};
+    let flat = stock().repeat(3);
+    let t = table(&flat).unwrap();
+    assert!(t.iter().all(|c| c.iter().enumerate().all(|(i, &v)| v == i as u32)), "factory changes something");
+
+    let mut edited = flat.clone();
+    edited[POINTS + 20] -= 30; // green at gray 200
+    let e = table(&edited).unwrap();
+    let at = |p: usize| stock()[p] as usize;
+    assert_eq!(e[1][at(20)], t[1][at(20)] - 30);
+    assert_eq!((e[0], e[2]), (t[0], t[2]));
+    assert_eq!(e[1][..=at(19)], t[1][..=at(19)]);
+    assert_eq!(e[1][at(21)..], t[1][at(21)..]);
+    assert!(e[1].windows(2).all(|w| w[0] <= w[1]));
+
+    let mut falls = flat.clone();
+    falls[5] = 1000;
+    let mut high = flat.clone();
+    high[33] = 1024;
+    for bad in [&falls[..], &high[..], &flat[1..], &[]] {
+        assert!(table(bad).is_none());
+    }
+
+    let args = |text: &str| -> Vec<String> { text.split(' ').map(String::from).collect() };
+    let off = parse_args(&args("B off")).unwrap();
+    assert!(off.screen == Screen::Bottom && off.table.is_none() && off.picture == Picture::FACTORY);
+    let numbers: Vec<String> = edited.iter().map(|v| v.to_string()).collect();
+    let curve = numbers.join(" ");
+    let got = parse_args(&args(&format!("T {curve}"))).unwrap();
+    assert!(got.screen == Screen::Top && *got.table.unwrap() == e && got.picture == Picture::FACTORY);
+    let got = parse_args(&args(&format!("T {curve} 0 20 40 60 100"))).unwrap();
+    assert_eq!(got.picture, Picture { brightness: 0, contrast: 20, color: 40, hue: 60, sharpness: 100 });
+    for bad in ["1", "1 2 3 4", "1 2 3 4 101", "1 2 3 4 -1", "1 2 3 4 5 6"] {
+        assert!(parse_args(&args(&format!("T {curve} {bad}"))).is_none(), "accepted {bad}");
+    }
+    for bad in ["", "T", "X off", "T on", "T 1 2 3", "off"] {
+        assert!(parse_args(&args(bad)).is_none(), "accepted {bad}");
+    }
+}
+
+/// The picture sliders start from what the firmware set and reach the ends of what the display service takes.
+#[test]
+fn picture_controls() {
+    use crate::software::{Adjustment, Memory, Picture};
+    // What AYN sets on the Top.
+    let ayn = Adjustment { hue: -2, saturation: 0.18, ..Default::default() };
+    assert_eq!(ayn.with(Picture::FACTORY), ayn);
+    let ends = |v| ayn.with(Picture { brightness: v, contrast: v, color: v, hue: v, sharpness: v });
+    assert_eq!(ends(0), Adjustment { hue: -62, saturation: -1.0, brightness: -255.0, contrast: -1.0, ..ayn });
+    assert_eq!(ends(100), Adjustment { hue: 58, saturation: 1.0, brightness: 255.0, contrast: 1.0, ..ayn });
+
+    let ours = ends(70);
+    let memory = Memory { firmware: ayn, ours };
+    assert_eq!(Memory::from_text(&memory.to_text()), Some(memory));
+    assert_eq!(Memory::firmware_from(Some(memory), ours), ayn);
+    // After a restart, or a change in AYN's settings, what is set now is the firmware's again.
+    let other = Adjustment { saturation: 0.3, ..ayn };
+    assert_eq!(Memory::firmware_from(Some(memory), other), other);
+    assert_eq!(Memory::firmware_from(None, ayn), ayn);
+    for bad in ["", "1 2 3", "1 2 3 4 5 6 7 8 9 x"] {
+        assert!(Memory::from_text(bad).is_none());
     }
 }

@@ -3,6 +3,7 @@ package com.thor.fix120hz;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import com.thor.fix120hz.control.Prefs;
 
 /**
  * Root mode: puts the curves back after a reboot, without opening the app. Non-root can't do this,

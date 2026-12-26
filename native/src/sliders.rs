@@ -46,9 +46,10 @@ fn blend(pos: f64, at: [f64; 4], f: [f64; 4]) -> f64 {
     f[3]
 }
 
-/// The curve point each slider (Low, Mid, High, White) sits on in the app, nearest to its anchor.
+/// The curve point each slider (Low, Mid, High, White) sits on in the app, nearest to its anchor. The Top's
+/// Low is further in: points 1-5 hold 2 to 22 there, so a slider step rounded to no change at all.
 const BOTTOM_SLIDER_POINTS: [usize; 4] = [1, 9, 19, 33];
-const TOP_SLIDER_POINTS: [usize; 4] = [1, 9, 17, 19];
+const TOP_SLIDER_POINTS: [usize; 4] = [6, 9, 17, 19];
 
 /// How far each curve point follows each slider in the app: four rows (Low, Mid, High, White) of one
 /// weight per point. A slider moves its own point fully (1) and the other sliders' points not at all
@@ -103,8 +104,8 @@ pub struct TuneParams {
     pub b_white: f64,
 }
 
-/// The 120 Hz fix as slider values (75 = factory), the same as BOTTOM_FIX in the app's Panel.java.
-const FIX_SLIDERS: [i32; 13] = [75, 44, 48, 51, 51, 29, 40, 50, 51, 36, 44, 51, 52];
+/// The 120 Hz fix as slider values (75 = factory): master, then low, mid, high, white for red, green, blue.
+pub const FIX_SLIDERS: [i32; 13] = [75, 44, 48, 51, 51, 29, 40, 50, 51, 36, 44, 51, 52];
 
 impl Default for TuneParams {
     fn default() -> Self {

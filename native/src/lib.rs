@@ -7,6 +7,7 @@ pub mod dsi;
 pub mod dtbo;
 pub mod jni;
 pub mod sliders;
+pub mod software;
 pub mod top_panel;
 
 #[cfg(test)]

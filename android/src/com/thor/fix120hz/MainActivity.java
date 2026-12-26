@@ -1,27 +1,38 @@
 package com.thor.fix120hz;
 
-import android.graphics.drawable.Drawable;
 import android.Manifest;
 import android.app.ActionBar;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.util.concurrent.TimeUnit;
+import com.thor.fix120hz.access.RootShell;
+import com.thor.fix120hz.access.ScriptBridge;
+import com.thor.fix120hz.control.DtboTools;
+import com.thor.fix120hz.control.PanelControl;
+import com.thor.fix120hz.control.Prefs;
+import com.thor.fix120hz.control.ProfileFiles;
+import com.thor.fix120hz.curve.NativeLib;
+import com.thor.fix120hz.curve.Panel;
+import com.thor.fix120hz.ui.CurveEditor;
+import com.thor.fix120hz.ui.SettingsPage;
+import com.thor.fix120hz.ui.SliderDrawer;
+import com.thor.fix120hz.ui.TapFinder;
+import com.thor.fix120hz.ui.Widgets;
+import java.util.Arrays;
 
 /**
  * The app's one screen: a toolbar down each side, the curve between them, the sliders beneath it.
@@ -30,32 +41,38 @@ import java.util.concurrent.TimeUnit;
  * This class must keep its name: launchers, the return_to_app.sh script and the saved settings use it.
  */
 public class MainActivity extends Activity {
-    private static final String STATE_TOP = "showing_top";
+    private static final String STATE_TOP = "showing_top", STATE_SOFTWARE = "showing_software";
 
-    Prefs prefs;
-    Panel bottom, bottom60, top;
-    PanelControl control;
-    CurveEditor editor;
+    public Prefs prefs;
+    public Panel bottom, bottom60, top;
+    /** The display chip's curves, one per screen. They stay the same at 120 Hz and 60 Hz. */
+    public Panel softBottom, softTop;
+    public PanelControl control;
+    public CurveEditor editor;
     SliderDrawer sliders;
     ProfileFiles profiles;
-    DtboTools dtbo;
-    SettingsPage settings;
+    public DtboTools dtbo;
+    public SettingsPage settings;
 
     private boolean showingTop = false;
+    /** The software curve is being edited instead of the panel's own. */
+    private boolean showingSoftware = true;
     private boolean showingSettings = false;
     private TapFinder tapFinder;
 
     private TextView statusText;
     /** Holds the curve and sliders, or the settings page. */
     private LinearLayout body;
-    private Button panelButton, modeButton, peekButton, scriptButton, settingsButton;
+    private Button panelButton, modeButton, layerButton, peekButton, scriptButton, settingsButton;
 
-    /** The panel being edited. */
-    Panel panel() { return showingTop ? top : control.bottomPanel(); }
+    /** The curve being edited. */
+    public Panel panel() { return showingSoftware ? software(showingTop) : showingTop ? top : control.bottomPanel(); }
 
-    void status(String msg) { statusText.setText(msg); }
+    public Panel software(boolean ofTop) { return ofTop ? softTop : softBottom; }
 
-    void savePanels() { prefs.savePanels(bottom, bottom60, top); }
+    public void status(String msg) { statusText.setText(msg); }
+
+    public void savePanels() { prefs.savePanels(bottom, bottom60, top, softBottom, softTop); }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -68,7 +85,9 @@ public class MainActivity extends Activity {
         bottom = Panel.bottom120();
         bottom60 = Panel.bottom60();
         top = Panel.top();
-        prefs.loadPanels(bottom, bottom60, top);
+        softBottom = Panel.software(false);
+        softTop = Panel.software(true);
+        prefs.loadPanels(bottom, bottom60, top, softBottom, softTop);
 
         control = new PanelControl(this);
         editor = new CurveEditor(this);
@@ -80,7 +99,9 @@ public class MainActivity extends Activity {
         ActionBar bar = getActionBar();
         if (bar != null) bar.hide(); // the space goes to the curve and sliders
         setContentView(buildScreen());
+        Widgets.hideSystemBars(getWindow());
         showBody();
+        showingSoftware = savedInstanceState == null || savedInstanceState.getBoolean(STATE_SOFTWARE);
         switchPanel(savedInstanceState != null && savedInstanceState.getBoolean(STATE_TOP));
         editor.view.requestFocus();
         updateScriptModeUi();
@@ -104,6 +125,7 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean(STATE_TOP, showingTop);
+        out.putBoolean(STATE_SOFTWARE, showingSoftware);
     }
 
     @Override
@@ -136,19 +158,22 @@ public class MainActivity extends Activity {
         panelButton = Widgets.addTool(left, "", R.drawable.ic_panel_bottom, () -> switchPanel(!showingTop));
         modeButton = Widgets.addTool(left, "", 0, this::onModeButton);
         modeButton.setOnLongClickListener(v -> { control.applyCurrent(); return true; });
+        editor.setGrabButton(Widgets.addTool(left, "Nearest", R.drawable.ic_grab, editor::cycleGrab));
         Widgets.addTool(left, "Undo", R.drawable.ic_undo, editor::undo);
         Widgets.addTool(left, "Redo", R.drawable.ic_redo, editor::redo);
         Widgets.addTool(left, "Stock", R.drawable.ic_stock, editor::stock)
-            .setTooltipText("Factory curve, everything at 75, and the original DTBO");
+            .setTooltipText("Back to the factory curve");
         peekButton = Widgets.addTool(left, "Peek", R.drawable.ic_peek, control::togglePeek);
         peekButton.setTooltipText("Show the factory curve until you tap again");
 
         LinearLayout right = Widgets.sideBar(this);
+        layerButton = Widgets.addTool(right, "", R.drawable.ic_layer, () -> showLayer(!showingSoftware));
+        layerButton.setTooltipText("Edit the panel's own curve, or the software curve on top of it");
         Widgets.addTool(right, "Profiles", R.drawable.ic_profiles, profiles::show)
-            .setTooltipText("Save and load curves: 5 for the Top, 5 for the Bottom at 120 Hz, 5 at 60 Hz");
-        editor.setGrabButton(Widgets.addTool(right, "Nearest", R.drawable.ic_grab, editor::cycleGrab));
+            .setTooltipText("Save and load curves: 5 for each curve");
         Widgets.addTool(right, "Calibrate", R.drawable.ic_calibrate, editor::startCalibration);
-        right.addView(new View(this), Widgets.toolCell(this)); // so the buttons on both sides line up
+        Widgets.addTool(right, "Refresh", R.drawable.ic_refresh, control::pixelRefresh)
+            .setTooltipText("AYN's OLED pixel refresh on both screens, 9 seconds. Tap the screen to end it.");
         scriptButton = Widgets.addTool(right, "Bridge", R.drawable.ic_script, control::showBridgeHelp);
         scriptButton.setTooltipText("The script that gives this app access without root");
         settingsButton = Widgets.addTool(right, "Settings", R.drawable.ic_settings, this::toggleSettings);
@@ -209,50 +234,65 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ showing the current state
 
     /** While the current curve is being dragged: redraw, and send it if live apply is on. */
-    void curveMoved() {
+    public void curveMoved() {
         editor.refresh();
         sliders.refresh();
         control.liveApply();
     }
 
     /** After a finished edit to the current curve. */
-    void curveChanged() {
+    public void curveChanged() {
         curveMoved();
         savePanels();
     }
 
-    void peekChanged() {
+    public void peekChanged() {
         peekButton.setSelected(control.peeking());
         sliders.sync();
         editor.sync();
     }
 
     /** The Bottom went to 120 Hz or 60 Hz, which have a curve each. */
-    void modeChanged() {
+    public void modeChanged() {
         updateModeUi();
         showPanel();
     }
 
     /** After the whole curve or the shown panel changed. */
-    void showPanel() {
+    public void showPanel() {
         sliders.sync();
         editor.sync();
         savePanels();
     }
 
-    void switchPanel(boolean toTop) {
+    public void switchPanel(boolean toTop) {
         control.endPeek();
         showingTop = toTop;
         settings.showPanel(toTop);
         updateModeUi();
         showPanel();
-        status(toTop
+        status(showingSoftware
+            ? (toTop ? "Top" : "Bottom") + " software curve, on top of the panel's own. It can darken or tint any gray, on every refresh rate."
+            : toTop
             ? "Top (ICNA3520): drag any color line to reshape it. Dashed line = factory (75)."
             : "Bottom (CH13726A): " + (control.mode120 ? "120" : "60")
                 + " Hz curve. Drag any color line to reshape it. Dashed line = factory (75).");
     }
 
+    /** Switches between the panel's own curve and the software curve. */
+    public void showLayer(boolean software) {
+        control.endPeek();
+        showingSoftware = software;
+        switchPanel(showingTop);
+    }
+
+    public void showSoftware(boolean ofTop) {
+        showingSoftware = true;
+        switchPanel(ofTop);
+    }
+
     private void updateModeUi() {
+        layerButton.setText(showingSoftware ? "Software" : "Panel");
         boolean mode120 = control.mode120;
         panelButton.setText(showingTop ? "Top" : "Bottom");
         Widgets.setToolIcon(panelButton, showingTop ? R.drawable.ic_panel_top : R.drawable.ic_panel_bottom);
@@ -271,28 +311,79 @@ public class MainActivity extends Activity {
         control.applyCurrent();
     }
 
-    /** Controller: L1/R1 switch panels, X changes the grab mode, Y goes between the curve and the toolbar. */
+    /** Y is held: D-pad steps on the curve and sliders are bigger. */
+    private boolean yHeld;
+    /** This press of B was used here, so its release is too. */
+    private boolean bUsed;
+    /** LT and RT as buttons, then as axes. A controller can send one pull both ways. */
+    private final boolean[] triggers = new boolean[4];
+
+    /** How far one D-pad press moves a point or a slider. */
+    public int stepSize() { return yHeld ? 5 : 1; }
+
+    /**
+     * Controller: LT and RT both swap the screens, LB/RB go along the curve's points, X changes the color, holding Y
+     * makes bigger steps. B leaves the curve and the sliders for the toolbar, because they use the D-pad themselves.
+     */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() != KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event);
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
         switch (event.getKeyCode()) {
-            case KeyEvent.KEYCODE_BUTTON_L1:
-                if (showingTop) switchPanel(false);
+            case KeyEvent.KEYCODE_BUTTON_Y:
+                yHeld = down;
                 return true;
+            case KeyEvent.KEYCODE_BUTTON_L2:
+            case KeyEvent.KEYCODE_BUTTON_R2:
+                trigger(event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_L2 ? 0 : 1, down);
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_L1:
             case KeyEvent.KEYCODE_BUTTON_R1:
-                if (!showingTop) switchPanel(true);
+                if (down && !showingSettings) editor.stepPoint(event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_L1 ? -1 : 1);
                 return true;
             case KeyEvent.KEYCODE_BUTTON_X:
-                if (!editor.view.hasFocus()) break;
-                editor.cycleGrab();
+                if (down && !showingSettings && event.getRepeatCount() == 0) editor.nextColor();
                 return true;
-            case KeyEvent.KEYCODE_BUTTON_Y:
-                // The D-pad belongs to the curve while it has focus, so it needs another way out.
-                if (editor.view.hasFocus()) modeButton.requestFocus(); else editor.view.requestFocus();
+            case KeyEvent.KEYCODE_BUTTON_B:
+                if (down && (editor.view.hasFocus() || sliders.view.hasFocus())) {
+                    bUsed = true;
+                    modeButton.requestFocus();
+                }
+                if (!bUsed) break;
+                bUsed = down;
                 return true;
             default:
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /** Triggers can also arrive as axes, depending on the controller and its settings. */
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if (e.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            trigger(2, pulled(e, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE, triggers[2]));
+            trigger(3, pulled(e, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, triggers[3]));
+        }
+        return super.dispatchGenericMotionEvent(e);
+    }
+
+    private void trigger(int source, boolean pulled) {
+        boolean was = triggers[source % 2] || triggers[source % 2 + 2];
+        triggers[source] = pulled;
+        if (pulled && !was) switchPanel(!showingTop);
+    }
+
+    private static boolean pulled(MotionEvent e, int axis, int otherAxis, boolean was) {
+        return Math.max(e.getAxisValue(axis), e.getAxisValue(otherAxis)) > (was ? 0.3f : 0.5f);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        // The release goes to the other window.
+        if (!focused) {
+            yHeld = bUsed = false;
+            Arrays.fill(triggers, false);
+        }
     }
 
     @Override
@@ -302,8 +393,9 @@ public class MainActivity extends Activity {
     }
 
     /** Maps the current panel's curve points to the grays they control (a developer tool, see TapFinder). */
-    void startTapFinder() {
+    public void startTapFinder() {
         if (!control.canWriteNow("Tap Finder")) return;
+        if (showingSoftware) showLayer(false); // it maps the panel's own points
         control.endPeek();
         tapFinder = new TapFinder(this, new TapFinder.Host() {
             @Override public String exactCmd(int[] curve, boolean t) { return NativeLib.applyCommand(curve, t, false); }
@@ -316,7 +408,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ root or non-root mode
 
-    void setScriptMode(boolean on, boolean fromUser) {
+    public void setScriptMode(boolean on, boolean fromUser) {
         boolean changed = ScriptBridge.scriptMode != on;
         ScriptBridge.scriptMode = on;
         prefs.setScriptMode(on);
@@ -348,7 +440,7 @@ public class MainActivity extends Activity {
     /** First launch only: rooted devices keep su, everything else switches to Run Script as Root. */
     private void detectRootAndPickMode() {
         new Thread(() -> {
-            final boolean rooted = hasRoot();
+            final boolean rooted = RootShell.hasRoot();
             runOnUiThread(() -> {
                 if (prefs.scriptModeChosen()) return;
                 settings.setScriptModeChecked(!rooted); // calls setScriptMode when it changes
@@ -360,38 +452,15 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private static boolean hasRoot() {
-        try {
-            Process p = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
-            // Wait first: reading blocks for as long as a permission prompt is left unanswered.
-            if (!p.waitFor(15, TimeUnit.SECONDS)) {
-                p.destroy();
-                return false;
-            }
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line = r.readLine();
-                return p.exitValue() == 0 && line != null && line.contains("uid=0");
-            }
-        } catch (Exception ignored) {}
-        return false;
-    }
-
-    /** Root mode was saved earlier, but the device has been unrooted since: su no longer exists. */
+    /** Root mode was saved earlier, but the device has been unrooted since. */
     private void switchModeIfSuIsGone() {
-        String path = System.getenv("PATH");
-        if (path == null) return;
-        for (String dir : path.split(":")) if (new File(dir, "su").exists()) return;
-        // PATH lookups can be hidden from apps, so confirm by trying to start it.
         new Thread(() -> {
-            try {
-                new ProcessBuilder("su", "-v").redirectErrorStream(true).start().destroy();
-            } catch (IOException noSu) {
-                runOnUiThread(() -> {
-                    if (ScriptBridge.scriptMode || isFinishing()) return;
-                    settings.setScriptModeChecked(true); // calls setScriptMode
-                    status("Root is gone: non-root mode on. Tap Bridge to start.");
-                });
-            }
+            if (!RootShell.suIsMissing()) return;
+            runOnUiThread(() -> {
+                if (ScriptBridge.scriptMode || isFinishing()) return;
+                settings.setScriptModeChecked(true); // calls setScriptMode
+                status("Root is gone: non-root mode on. Tap Bridge to start.");
+            });
         }).start();
     }
 }
