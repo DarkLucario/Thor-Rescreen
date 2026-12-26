@@ -1,4 +1,19 @@
-# CH13726A Gamma Curve & Register Mapping (AYN Thor Bottom Panel)
+# AYN Thor panel reference: gamma curves and registers
+
+| | Top | Bottom |
+| --- | --- | --- |
+| Panel | ICNA3520 AMOLED | CH13726A AMOLED |
+| Resolution, mode | 1080x1920, command mode | 1080x1240, video mode |
+| Debugfs folder (`/sys/kernel/debug/dri/0/`) | `DSI-1` | `DSI-2` |
+| Points per color | 20 | 34 |
+| Value range | 0..2047 | 0..1023 |
+| Brighter means | **lower** | higher |
+| Gamma page | `9F 0A` | `F0 52` |
+| Gamma registers | `B9`..`BE` | `B2`..`BA` |
+
+**The two panels share register numbers** (`B9` and `BA` mean different things on each), so a packet only makes sense together with its panel. Which gray each point controls, and how that was measured, is in [`DISPLAY_FINDINGS.md`](DISPLAY_FINDINGS.md).
+
+# Bottom panel: CH13726A
 
 Verified against live hardware readback (`/sys/kernel/debug/dri/0/DSI-2/rx_cmd`) and `msm_drm.ko` on the AYN Thor secondary panel (`qcom,mdss_dsi_ch13726a_amoled_video`, `1080x1240` video mode).
 
@@ -53,4 +68,39 @@ All tokens written to `/sys/kernel/debug/dri/0/DSI-2/tx_cmd` and `rx_cmd` must b
 
 Under `/soc/qcom,mdss_mdp@ae00000/qcom,mdss_dsi_ch13726a_amoled_video/qcom,mdss-dsi-display-timings/timing@0`:
 - `qcom,mdss-dsi-bypass-ram-command` — `28 00` → `F0 50` → `B9 00` → `F0 52` → custom 120 Hz `B2–BA` → `29 00`
-- `qcom,mdss-dsi-ram-command` — `28 00` → `F0 50` → `B9 11` → `F0 52` → stock 60 Hz `B2–BA` → `29 00`
+- `qcom,mdss-dsi-ram-command` — `28 00` → `F0 50` → `B9 11` → `F0 52` → 60 Hz `B2–BA` (stock unless changed) → `29 00`
+
+## 6. Reading the mode the panel is in
+
+`/sys/kernel/debug/dri/0/state` names the bottom display's current mode: `1080x1240x120` or `1080x1240x60`. Reading it takes about 1.6 ms and needs root but no running app, which is how Rescreen's bridge knows when a game has dropped the display to 60 Hz.
+
+A 120 Hz curve made for `B9 00` looks about half as bright when the panel runs at 60 Hz, so each mode needs its own curve.
+
+# Top panel: ICNA3520
+
+## 7. 20-point gamma bank (page `9F 0A`)
+
+Points run from **black (0) to white (19)** and a **lower value is brighter**. Values must rise from point 0 to point 19.
+
+| Channel | Points 0-9 | Points 10-19 |
+| --- | --- | --- |
+| **Red** | `0xB9` | `0xBA` |
+| **Green** | `0xBB` | `0xBC` |
+| **Blue** | `0xBD` | `0xBE` |
+
+Order of the writes: `9C A5 A5`, `FD 5A 5A`, `9F 0A`, the six registers, then `9F 00`.
+
+Each register holds 10 points in 15 bytes plus a last byte: `0x00` for points 0-9, `0x88` for points 10-19. Two points (`a`, then `b`) take 3 bytes:
+
+- **Byte 0:** `(((b >> 8) & 0xF) << 4) | ((a >> 8) & 0xF)`
+- **Byte 1:** `a & 0xFF`
+- **Byte 2:** `b & 0xFF`
+
+## 8. Factory curve
+
+The same for red, green and blue:
+
+`[0, 2, 5, 9, 15, 22, 42, 69, 103, 123, 1021, 1304, 1380, 1459, 1541, 1625, 1800, 1891, 1985, 2032]`
+
+- There is no point between about gray 64 and 128: point 9 sits near 56 and point 10 near 128.
+- White is close to the panel's limit. It can brighten a lot, but darken only about 1%.

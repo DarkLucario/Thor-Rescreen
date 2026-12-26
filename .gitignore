@@ -1,8 +1,11 @@
-/target/
+/native/target/
+/out/
 android/build/
+/android/build-test/
 android/debug.keystore
 *.apk.idsig
 *.img
 *.dtsi
+__pycache__/
 .DS_Store
 Thumbs.db

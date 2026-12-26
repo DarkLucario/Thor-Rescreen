@@ -16,9 +16,12 @@ public class VSlider extends View {
     public interface Listener {
         void onValue(VSlider s, int value, boolean fromUser);
         void onRelease(VSlider s);
+        /** Touched, or a D-pad key pressed, while locked. */
+        void onLocked();
     }
 
-    private int min = 1, max = 100, value = 75;
+    private static final int MIN = 1, MAX = 100;
+    private int value = Panel.NEUTRAL;
     private int accent = 0xFF77BBFF;
     private Listener listener;
     private Runnable onExitDown;
@@ -33,6 +36,7 @@ public class VSlider extends View {
     /** How far (px) from the knob's centre a touch still grabs it. */
     private static final float GRAB_RADIUS = 48f;
     private float grabOffset;
+    private boolean locked, held;
 
     public VSlider(Context ctx) {
         super(ctx);
@@ -54,35 +58,29 @@ public class VSlider extends View {
 
     public void setAccent(int color) { accent = color; invalidate(); }
 
-    public int getValue() { return value; }
-
     public void setValue(int v) { setValueInternal(v, false); }
 
     private void setValueInternal(int v, boolean fromUser) {
-        v = Math.max(min, Math.min(max, v));
+        v = Math.max(MIN, Math.min(MAX, v));
         if (v == value) return;
         value = v;
         invalidate();
         if (listener != null) listener.onValue(this, v, fromUser);
     }
 
-    @Override
-    public void setEnabled(boolean enabled) {
-        super.setEnabled(enabled);
-        setAlpha(enabled ? 1f : 0.35f);
-        invalidate();
-    }
+    /** A locked slider can't be moved; trying to calls onLocked. */
+    public void setLocked(boolean on) { locked = on; }
 
     private float yFor(int v) {
         float h = getHeight();
-        float frac = (v - min) / (float) (max - min);
+        float frac = (v - MIN) / (float) (MAX - MIN);
         return h - PAD - frac * (h - 2f * PAD);
     }
 
     private int valueAt(float y) {
         float h = getHeight();
         float frac = (h - PAD - y) / Math.max(1f, h - 2f * PAD);
-        return Math.round(min + frac * (max - min));
+        return Math.round(MIN + frac * (MAX - MIN));
     }
 
     @Override
@@ -92,8 +90,8 @@ public class VSlider extends View {
         float top = PAD, bot = getHeight() - PAD;
         r.set(cx - tw / 2, top, cx + tw / 2, bot);
         c.drawRoundRect(r, tw / 2, tw / 2, track);
-        // Stock (75) tick, so the neutral point is easy to find.
-        float y75 = yFor(75);
+        // A tick at 75, the factory curve.
+        float y75 = yFor(Panel.NEUTRAL);
         c.drawLine(cx - 22f, y75, cx + 22f, y75, mark);
         float y = yFor(value);
         fill.setColor(accent);
@@ -105,12 +103,17 @@ public class VSlider extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        if (!isEnabled()) return false;
+        if (!held && e.getActionMasked() != MotionEvent.ACTION_DOWN) return false;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 // Only a touch on the knob grabs the slider; anywhere else the swipe scrolls the
                 // page, so scrolling past the sliders can't change them by accident.
                 if (Math.abs(e.getY() - yFor(value)) > GRAB_RADIUS) return false;
+                if (locked) {
+                    listener.onLocked();
+                    return false; // this touch only unlocks; the next one moves the slider
+                }
+                held = true;
                 // Keep the ScrollView from stealing the drag once the knob is held.
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 setPressed(true);
@@ -121,6 +124,7 @@ public class VSlider extends View {
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                held = false;
                 setPressed(false);
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
                 if (listener != null) listener.onRelease(this);
@@ -129,16 +133,18 @@ public class VSlider extends View {
         return super.onTouchEvent(e);
     }
 
+    private void step(int by) {
+        if (locked) listener.onLocked(); else setValueInternal(value + by, true);
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_UP:
-                if (!isEnabled()) break;
-                setValueInternal(value + 1, true);
+                step(1);
                 return true;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (!isEnabled()) break;
-                setValueInternal(value - 1, true);
+                step(-1);
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
@@ -152,7 +158,7 @@ public class VSlider extends View {
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if ((keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
-                && isEnabled() && listener != null) {
+                && listener != null) {
             listener.onRelease(this);
             return true;
         }

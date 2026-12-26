@@ -31,52 +31,67 @@ TX_TOP = "/sys/kernel/debug/dri/0/DSI-1/tx_cmd"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-def scale_bottom_4pt(stock, low_s, mid_s, high_s, white_s, master=1.0):
-    out = [0]
+# The slider maths, the same as native/src/sliders.rs. native/testdata/slider_curves.txt checks both.
+
+# Rough gray (0-255) each curve point controls, from black to white.
+BOTTOM_GRAYS = [
+    0, 10, 13, 16, 20, 24, 32, 40, 48, 60, 76, 96, 112, 128, 140, 152, 160,
+    168, 180, 190, 200, 208, 216, 224, 232, 240, 244, 249, 250, 251, 252, 253, 254, 255,
+]
+TOP_GRAYS = [0, 16, 18, 22, 26, 30, 38, 44, 50, 56, 128, 147, 152, 158, 164, 168, 172, 176, 216, 255]
+# Bottom points where Low, Mid, High and White have full effect. The Top uses the same grays.
+ANCHORS = [1, 9, 19, 33]
+# The Top points nearest those grays, for summing up a loaded curve as slider values.
+TOP_ANCHORS = [1, 9, 17, 19]
+
+
+def gray_position(gray):
+    """The (fractional) Bottom point that controls a gray."""
+    i = max(k for k, g in enumerate(BOTTOM_GRAYS) if g <= gray)
+    if i == 33:
+        return 33.0
+    return i + (gray - BOTTOM_GRAYS[i]) / (BOTTOM_GRAYS[i + 1] - BOTTOM_GRAYS[i])
+
+
+def anchor_factor(pos, factors):
+    if pos <= ANCHORS[0]:
+        return factors[0]
+    for i in range(3):
+        if pos <= ANCHORS[i + 1]:
+            u = (pos - ANCHORS[i]) / (ANCHORS[i + 1] - ANCHORS[i])
+            return factors[i] + (factors[i + 1] - factors[i]) * (0.5 - 0.5 * math.cos(math.pi * u))
+    return factors[3]
+
+
+def make_rising(values):
+    """Closest rising curve: points that would cross meet at their average."""
+    blocks = []
+    for v in values:
+        blocks.append((v, 1))
+        while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+            y, ny = blocks.pop()
+            x, nx = blocks.pop()
+            blocks.append(((x * nx + y * ny) / (nx + ny), nx + ny))
+    return [mean for mean, n in blocks for _ in range(n)]
+
+
+def scale_curve(top, stock, low, mid, high, white, master=1.0):
+    """Applies slider factors (1.0 = factory) to one color. Point 0 is black and never moves."""
+    out = []
     for i in range(1, len(stock)):
-        if i <= 9:
-            u = (i - 1) / 8.0
-            w = 0.5 - 0.5 * math.cos(math.pi * u)
-            s = (low_s + (mid_s - low_s) * w) * master
-        elif i <= 19:
-            u = (i - 9) / 10.0
-            w = 0.5 - 0.5 * math.cos(math.pi * u)
-            s = (mid_s + (high_s - mid_s) * w) * master
-        else:
-            u = (i - 19) / 14.0
-            w = 0.5 - 0.5 * math.cos(math.pi * u)
-            s = (high_s + (white_s - high_s) * w) * master
-        v = int(round(stock[i] * s))
-        v = max(out[-1], min(1023, v))
-        out.append(v)
-    return out
+        pos = gray_position(TOP_GRAYS[i]) if top else i
+        s = anchor_factor(pos, (low, mid, high, white)) * master
+        # On the Top a lower value is brighter, so a factor divides there.
+        v = stock[i] / max(s, 1e-3) if top else stock[i] * s
+        out.append(max(0.0, min(2047.0 if top else 1023.0, v)))
+    return [stock[0]] + [int(v + 0.5) for v in make_rising(out)]
 
 
-def icna_to_brightness(taps):
-    return [max(0, 2047 - taps[19 - j]) for j in range(20)]
-
-
-def scale_top_3pt(stock, low_s, mid_s, _high_s, white_s, master=1.0):
-    bright = []
-    for j in range(20):
-        if j <= 9:
-            u = j / 9.0
-            w = 0.5 - 0.5 * math.cos(math.pi * u)
-            s = (low_s + (mid_s - low_s) * w) * master
-        else:
-            u = (j - 9) / 10.0
-            w = 0.5 - 0.5 * math.cos(math.pi * u)
-            s = (mid_s + (white_s - mid_s) * w) * master
-        base_b = max(0, 2047 - stock[19 - j])
-        b = int(round(base_b * s))
-        b = max(0, min(2047, b))
-        if bright:
-            b = max(bright[-1], b)
-        bright.append(b)
-    out = [0] * 20
-    for j in range(20):
-        out[19 - j] = max(0, 2047 - bright[j])
-    return out
+def level(top, stock, value):
+    """A panel value as a slider-style level: 75 = factory, higher = brighter, on both panels."""
+    if stock <= 0:
+        return 75.0
+    return 75.0 * stock / max(value, 0.5) if top else 75.0 * value / stock
 
 
 def enc_10bit(taps):
@@ -90,7 +105,7 @@ def enc_10bit(taps):
             los.append(v & 0xFF)
         buf.append(msb)
         buf.extend(los)
-    return " ".join(f"0x{b:02x}" for b in buf)
+    return buf
 
 
 def dec_10bit(buf):
@@ -111,18 +126,64 @@ def pkt_bytes(reg, payload):
 
 
 def pkt(reg, taps):
-    s = enc_10bit(taps)
-    dlen = len(s.split()) + 1
-    return f"0x39 0x01 0x00 0x00 0x00 0x00 0x{dlen:02x} 0x{reg:02x} {s}"
+    return pkt_bytes(reg, enc_10bit(taps))
 
 
 def build_bottom_gamma_cmds(r, g, b):
     return [
-        "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xf0 0x52",
+        pkt_bytes(0xF0, [0x52]),
         pkt(0xB2, r[0:12]), pkt(0xB3, r[12:24]), pkt(0xB4, r[24:34]),
         pkt(0xB5, g[0:12]), pkt(0xB6, g[12:24]), pkt(0xB7, g[24:34]),
         pkt(0xB8, b[0:12]), pkt(0xB9, b[12:24]), pkt(0xBA, b[24:34]),
     ]
+
+
+def build_bottom_mode_cmds(r, g, b, hz=120):
+    """Display off, RAM bypass (120 Hz) or RAM on (60 Hz), curves, display on."""
+    return [
+        "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x28 0x00",
+        pkt_bytes(0xF0, [0x50]),
+        pkt_bytes(0xB9, [0x00 if hz == 120 else 0x11]),
+    ] + build_bottom_gamma_cmds(r, g, b) + [
+        "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x29 0x00",
+    ]
+
+
+def one_row_script(cmds, tx_path, file_name):
+    """One row without a #! line. AYN's "Run script as Root" keeps only its first 255 characters, so the
+    packets are a comment that the command in front reads back from the file. See native/src/dsi.rs.
+    The whole row stays under 1024."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "?", file_name)
+    command = (f"for p in $(cat \"$0\" /data/media/0/Download{{,/*}}/{name}|sed 's/.*#//');"
+               f"do echo $p|sed 's/../ 0x&/g;s/ //'>{tx_path};done;"
+               "setsid sh /data/local/tmp/thor_handback.sh >/dev/null& sleep 1 #")
+    if len(command) > 255:
+        raise ValueError(f"The file name is too long: {file_name}")
+    row = command + " ".join(c.replace("0x", "").replace(" ", "") for c in cmds)
+    if len(row) >= 1024:
+        raise ValueError("The script is too long for one row")
+    return row + "\n"
+
+
+def read_packets(text, top):
+    """Register -> payload of every complete long write to one panel in a script, in one row or many.
+
+    One script can hold both panels, which share register numbers.
+    """
+    regs = {}
+    other_panel = "DSI-2" if top else "DSI-1"
+    # one_row_script's form becomes the older "echo '0x.. 0x..' > path".
+    text = re.sub(r"^for p in .*?>(/sys/\S+?);.* #([0-9a-fA-F ]+)$",
+                  lambda m: ";".join(f"echo '{' '.join(re.findall('..', p))}' > {m[1]}" for p in m[2].split()), text, flags=re.M)
+    text = "\n".join(c for c in re.split(r"[;\n]", text) if other_panel not in c)
+    for part in re.split(r"""["'\n]""", text):
+        try:
+            toks = [int(t, 16) for t in part.split()]
+        except ValueError:
+            continue
+        if len(toks) > 8 and toks[0] == 0x39 and (toks[5] << 8 | toks[6]) == len(toks) - 7:
+            regs[toks[7]] = toks[8:]
+    return regs
 
 
 def enc_icna_half(taps, trailer):
@@ -305,50 +366,36 @@ class LiveTunerApp:
         if exact is not None:
             return tuple(list(channel) for channel in exact)
         m = self.s("master")
-        if self.is_top:
-            r = scale_top_3pt(ICNA_STOCK, self.s("r_low"), self.s("r_mid"), self.s("r_high"), self.s("r_white"), m)
-            g = scale_top_3pt(ICNA_STOCK, self.s("g_low"), self.s("g_mid"), self.s("g_high"), self.s("g_white"), m)
-            b = scale_top_3pt(ICNA_STOCK, self.s("b_low"), self.s("b_mid"), self.s("b_high"), self.s("b_white"), m)
-        else:
-            r = scale_bottom_4pt(R60, self.s("r_low"), self.s("r_mid"), self.s("r_high"), self.s("r_white"), m)
-            g = scale_bottom_4pt(G60, self.s("g_low"), self.s("g_mid"), self.s("g_high"), self.s("g_white"), m)
-            b = scale_bottom_4pt(B60, self.s("b_low"), self.s("b_mid"), self.s("b_high"), self.s("b_white"), m)
-        return r, g, b
+        curves = []
+        for color, stock in zip("rgb", self.stock_curves()):
+            factors = [self.s(f"{color}_{name}") for name in ("low", "mid", "high", "white")]
+            curves.append(scale_curve(self.is_top, stock, *factors, master=m))
+        return tuple(curves)
+
+    def stock_curves(self):
+        return (ICNA_STOCK,) * 3 if self.is_top else (R60, G60, B60)
 
     def draw_curves(self):
+        """Levels as in the app: dark grays left, bright right, up = brighter, factory flat at 75."""
         c = self.canvas
         c.delete("all")
-        w, h, pad = 580, 200, 18
-        for frac in (0.25, 0.5, 0.75):
-            y = h - pad - frac * (h - 2 * pad)
-            c.create_line(pad, y, w - pad, y, fill="#24242c")
-        x_mid = pad + 0.5 * (w - 2 * pad)
-        c.create_line(x_mid, pad, x_mid, h - pad, fill="#2a2a36", dash=(2, 4))
+        w, h, pad, top_level = 580, 200, 18, 125.0
 
-        max_v = 2047.0 if self.is_top else 1023.0
-        denom = 19.0 if self.is_top else 33.0
+        def y(lv):
+            return h - pad - max(0.0, min(top_level, lv)) / top_level * (h - 2 * pad)
 
-        def pts(arr):
-            out = []
-            for i, v in enumerate(arr):
-                x = pad + (i / denom) * (w - 2 * pad)
-                y = h - pad - (v / max_v) * (h - 2 * pad)
-                out.extend((x, y))
-            return out
+        for lv in (25, 50, 100):
+            c.create_line(pad, y(lv), w - pad, y(lv), fill="#24242c")
+        c.create_line(pad, y(75), w - pad, y(75), fill="#8888aa", dash=(4, 4))
+        c.create_text(pad + 2, y(75) - 8, text="75 = factory", fill="#8888aa", anchor="w")
 
-        if self.is_top:
-            top_stock_b = icna_to_brightness(ICNA_STOCK)
-            for col in ("#552222", "#225522", "#223366"):
-                c.create_line(*pts(top_stock_b), fill=col, dash=(3, 3), width=1)
-            r, g, b = self.current_curves()
-            for arr, col in ((icna_to_brightness(r), "#ff5555"), (icna_to_brightness(g), "#55dd55"), (icna_to_brightness(b), "#5599ff")):
-                c.create_line(*pts(arr), fill=col, width=2)
-        else:
-            for arr, col in ((R60, "#552222"), (G60, "#225522"), (B60, "#223366")):
-                c.create_line(*pts(arr), fill=col, dash=(3, 3), width=1)
-            r, g, b = self.current_curves()
-            for arr, col in ((r, "#ff5555"), (g, "#55dd55"), (b, "#5599ff")):
-                c.create_line(*pts(arr), fill=col, width=2)
+        grays = TOP_GRAYS if self.is_top else BOTTOM_GRAYS
+        for stock, curve, col in zip(self.stock_curves(), self.current_curves(), ("#ff5555", "#55dd55", "#5599ff")):
+            points = []
+            for i in range(1, len(stock)):
+                x = pad + gray_position(grays[i]) / 33.0 * (w - 2 * pad)
+                points.extend((x, y(level(self.is_top, stock[i], curve[i]))))
+            c.create_line(*points, fill=col, width=2)
 
     def choose_folder(self):
         d = filedialog.askdirectory(initialdir=self.save_dir, title="Select .sh Save Folder")
@@ -365,15 +412,8 @@ class LiveTunerApp:
         if not path:
             return
         self.save_dir = os.path.dirname(path)
-        reg_bytes = {}
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                m = re.search(r'"([^"]+)"', line)
-                if not m:
-                    continue
-                toks = [int(t, 16) for t in m.group(1).split()]
-                if len(toks) > 8 and toks[0] == 0x39:
-                    reg_bytes[toks[7]] = toks[8:]
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            reg_bytes = read_packets(f.read(), self.is_top)
 
         if self.is_top:
             if not all(r in reg_bytes for r in range(0xB9, 0xBF)):
@@ -382,14 +422,6 @@ class LiveTunerApp:
             r = dec_icna_half(reg_bytes[0xB9]) + dec_icna_half(reg_bytes[0xBA])
             g = dec_icna_half(reg_bytes[0xBB]) + dec_icna_half(reg_bytes[0xBC])
             b = dec_icna_half(reg_bytes[0xBD]) + dec_icna_half(reg_bytes[0xBE])
-            bs = icna_to_brightness(ICNA_STOCK)
-            br, bg, bb = icna_to_brightness(r), icna_to_brightness(g), icna_to_brightness(b)
-            scales = {
-                "master": 1.0,
-                "r_low": br[0] / bs[0], "r_mid": br[9] / bs[9], "r_high": br[9] / bs[9], "r_white": br[19] / bs[19],
-                "g_low": bg[0] / bs[0], "g_mid": bg[9] / bs[9], "g_high": bg[9] / bs[9], "g_white": bg[19] / bs[19],
-                "b_low": bb[0] / bs[0], "b_mid": bb[9] / bs[9], "b_high": bb[9] / bs[9], "b_white": bb[19] / bs[19],
-            }
             cmds = build_top_gamma_cmds(r, g, b)
         else:
             if not all(r in reg_bytes for r in range(0xB2, 0xBB)):
@@ -398,12 +430,6 @@ class LiveTunerApp:
             r = dec_10bit(reg_bytes[0xB2] + reg_bytes[0xB3] + reg_bytes[0xB4])
             g = dec_10bit(reg_bytes[0xB5] + reg_bytes[0xB6] + reg_bytes[0xB7])
             b = dec_10bit(reg_bytes[0xB8] + reg_bytes[0xB9] + reg_bytes[0xBA])
-            scales = {
-                "master": 1.0,
-                "r_low": r[1] / R60[1], "r_mid": r[9] / R60[9], "r_high": r[19] / R60[19], "r_white": r[33] / R60[33],
-                "g_low": g[1] / G60[1], "g_mid": g[9] / G60[9], "g_high": g[19] / G60[19], "g_white": g[33] / G60[33],
-                "b_low": b[1] / B60[1], "b_mid": b[9] / B60[9], "b_high": b[19] / B60[19], "b_white": b[33] / B60[33],
-            }
             cmds = build_bottom_gamma_cmds(r, g, b)
 
         # The sliders are only a lossy summary of a custom curve. Retain the
@@ -411,8 +437,12 @@ class LiveTunerApp:
         self.loaded_curves[self.is_top] = (list(r), list(g), list(b))
 
         cur = self.active_dict()
-        for k, sc in scales.items():
-            val = max(1, min(100, int(round(sc * 75.0))))
+        summary = {"master": 75.0}
+        for color, stock, curve in zip("rgb", self.stock_curves(), (r, g, b)):
+            for name, i in zip(("low", "mid", "high", "white"), TOP_ANCHORS if self.is_top else ANCHORS):
+                summary[f"{color}_{name}"] = level(self.is_top, stock[i], curve[i])
+        for k, lv in summary.items():
+            val = max(1, min(100, int(round(lv))))
             cur[k] = val
             self.vars[k].set(val)
 
@@ -473,28 +503,13 @@ class LiveTunerApp:
             self.send_cmds(build_bottom_gamma_cmds(r, g, b), TX_BOTTOM, "Applied live F0=52 curve")
 
     def init_120hz(self):
-        r, g, b = self.current_curves()
-        cmds = [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x28 0x00",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xf0 0x50",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xb9 0x00",
-        ] + build_bottom_gamma_cmds(r, g, b) + [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x29 0x00",
-        ]
-        self.send_cmds(cmds, TX_BOTTOM, "Initialized 120Hz (B9 00) + curve")
+        self.send_cmds(build_bottom_mode_cmds(*self.current_curves()), TX_BOTTOM, "Initialized 120Hz (B9 00) + curve")
 
     def restore_60hz(self):
-        cmds = [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x28 0x00",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xf0 0x50",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xb9 0x11",
-        ] + build_bottom_gamma_cmds(R60, G60, B60) + [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x29 0x00",
-        ]
-        self.send_cmds(cmds, TX_BOTTOM, "Restored 60Hz (B9 11) + stock curve")
+        self.send_cmds(build_bottom_mode_cmds(R60, G60, B60, hz=60), TX_BOTTOM, "Restored 60Hz (B9 11) + stock curve")
 
     def save_sh(self):
-        default_name = "apply_top_curve.sh" if self.is_top else "apply_120hz_fix.sh"
+        default_name = "apply_top_curve.sh" if self.is_top else "apply_120hz_curve.sh"
         path = filedialog.asksaveasfilename(
             initialdir=self.save_dir,
             initialfile=default_name,
@@ -505,43 +520,21 @@ class LiveTunerApp:
         if not path:
             return
         self.save_dir = os.path.dirname(path)
-        r, g, b = self.current_curves()
-        if self.is_top:
-            tx = TX_TOP
-            cmds = build_top_gamma_cmds(r, g, b)
-        else:
-            tx = TX_BOTTOM
-            cmds = [
-                "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x28 0x00",
-                "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xf0 0x50",
-                "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xb9 0x00",
-            ] + build_bottom_gamma_cmds(r, g, b) + [
-                "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x29 0x00",
-            ]
-        lines = ["#!/system/bin/sh", f"TX={tx}"] + [f'echo "{c}" > "$TX"' for c in cmds]
+        curves = self.current_curves()
+        cmds, tx_path = (build_top_gamma_cmds, TX_TOP) if self.is_top else (build_bottom_mode_cmds, TX_BOTTOM)
+        try:
+            script = one_row_script(cmds(*curves), tx_path, os.path.basename(path))
+        except ValueError as e:
+            messagebox.showerror("Not saved", str(e))
+            return
         with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines) + "\n")
+            f.write(script)
         self.status.config(text=f"Saved {os.path.basename(path)}")
         messagebox.showinfo("Saved", f"Saved to:\n{path}")
 
     def bake_dtbo(self):
-        r, g, b = self.current_curves()
-        bypass_cmds = [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x28 0x00",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xf0 0x50",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xb9 0x00",
-        ] + build_bottom_gamma_cmds(r, g, b) + [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x29 0x00",
-        ]
-        ram_cmds = [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x28 0x00",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xf0 0x50",
-            "0x39 0x01 0x00 0x00 0x00 0x00 0x02 0xb9 0x11",
-        ] + build_bottom_gamma_cmds(R60, G60, B60) + [
-            "0x05 0x01 0x00 0x00 0x00 0x00 0x02 0x29 0x00",
-        ]
-        bypass_bytes = cmds_to_dt_bytes(bypass_cmds)
-        ram_bytes = cmds_to_dt_bytes(ram_cmds)
+        bypass_bytes = cmds_to_dt_bytes(build_bottom_mode_cmds(*self.current_curves()))
+        ram_bytes = cmds_to_dt_bytes(build_bottom_mode_cmds(R60, G60, B60, hz=60))
 
         dtsi_path = os.path.join(BASE_DIR, "dtbo_patch_commands.dtsi")
         with open(dtsi_path, "w", encoding="utf-8") as f:
@@ -553,21 +546,26 @@ class LiveTunerApp:
         stock_img = os.path.join(BASE_DIR, f"dtbo_stock{slot}.img")
         patched_img = os.path.join(BASE_DIR, f"dtbo_patched{slot}.img")
 
-        pull_cmd = f"dd if={part} of=/data/local/tmp/dtbo_stock.img && chmod 644 /data/local/tmp/dtbo_stock.img"
+        # Into a separate file: the device may already be patched, and that must never replace the stock backup.
+        dump_img = os.path.join(BASE_DIR, f"dtbo_dump{slot}.img")
+        if os.path.exists(dump_img):
+            os.remove(dump_img)
+        remote = "/data/local/tmp/dtbo_dump.img"
+        pull_cmd = f"dd if={part} of={remote} && chmod 644 {remote}"
         p1 = subprocess.run(["adb", "shell", f"su -c '{pull_cmd}'"], capture_output=True, text=True)
-        p2 = subprocess.run(["adb", "pull", "/data/local/tmp/dtbo_stock.img", stock_img], capture_output=True, text=True)
-        if p1.returncode != 0 or p2.returncode != 0 or not os.path.exists(stock_img):
+        p2 = subprocess.run(["adb", "pull", remote, dump_img], capture_output=True, text=True)
+        if p1.returncode != 0 or p2.returncode != 0 or not os.path.exists(dump_img):
             messagebox.showinfo(
                 "DTSI Saved (ADB DTBO Pull Skipped)",
                 f"Saved DTSI snippet to:\n{dtsi_path}\n\nCould not pull {part} from device."
             )
             return
 
-        with open(stock_img, "rb") as f:
-            raw_dtbo = f.read()
         try:
-            patched_dtbo, replaced = dtbo_baker.patch_dtbo_image(raw_dtbo, bypass_bytes, ram_bytes)
-        except Exception as e:
+            dtbo_baker.adopt_dump(dump_img, stock_img)
+            with open(stock_img, "rb") as f:
+                patched_dtbo, replaced = dtbo_baker.patch_dtbo_image(f.read(), bypass_bytes, ram_bytes)
+        except (OSError, ValueError) as e:
             messagebox.showerror("DTBO Patch Error", f"Saved DTSI to {dtsi_path}, but DTBO patch failed:\n{e}")
             return
 

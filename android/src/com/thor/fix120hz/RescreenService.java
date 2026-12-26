@@ -10,72 +10,25 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
-import android.hardware.display.DisplayManager;
 import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
-import android.view.Display;
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
+/**
+ * "Keep alive in background": re-applies the curves when the screens wake, if no bridge does it.
+ * A bridge watches the screens and their refresh rate by itself.
+ */
 public class RescreenService extends Service {
     public static final String ACTION_STOP = "com.thor.fix120hz.ACTION_STOP";
+    /** From BootReceiver: also apply the saved curves now. */
+    static final String ACTION_BOOT = "com.thor.fix120hz.ACTION_BOOT";
     private static final String CHANNEL_ID = "thor_rescreen_bg";
     private static final int NOTIF_ID = 1201;
-
-    private static final ExecutorService ROOT_EXEC = Executors.newSingleThreadExecutor();
-    private static Process suProc;
-    private static BufferedWriter suIn;
-    private static BufferedReader suOut;
 
     private static volatile String wakeBottomCmd = "";
     private static volatile String wakeTopCmd = "";
     private static volatile boolean reapplyOnWake = false;
-    private static volatile boolean running = false;
 
     private BroadcastReceiver screenReceiver;
-    private DisplayManager.DisplayListener displayListener;
-    private volatile int lastHz = 0;
-
-    /** The bottom screen (CH13726A, 1080x1240), or null. */
-    static Display bottomDisplay(Context ctx) {
-        DisplayManager dm = ctx.getSystemService(DisplayManager.class);
-        if (dm == null) return null;
-        for (Display d : dm.getDisplays()) {
-            Display.Mode m = d.getMode();
-            if (m == null) continue;
-            int w = m.getPhysicalWidth(), h = m.getPhysicalHeight();
-            if ((w == 1080 && h == 1240) || (w == 1240 && h == 1080)) return d;
-        }
-        return null;
-    }
-
-    /** 60 or 120: the bottom display's current refresh rate, rounded to the panel's two modes. */
-    static int bottomHz(Context ctx) {
-        Display d = bottomDisplay(ctx);
-        if (d == null) return 120;
-        return d.getRefreshRate() < 90f ? 60 : 120;
-    }
-
-    /** Tells the bridge when the bottom display changes refresh rate, so it loads the matching curve. */
-    private void reportHz() {
-        final int hz = bottomHz(this);
-        if (hz == lastHz) return;
-        lastHz = hz;
-        final Context app = getApplicationContext();
-        ROOT_EXEC.execute(() -> {
-            if (ScriptBridge.bridgeStarted(app)) ScriptBridge.sendSync(app, "HZ " + hz + "\n", 4000);
-        });
-    }
-
-    public interface RootCallback {
-        void onDone(String err);
-    }
 
     public static void setWakeState(boolean enabled, String bottomCmd, String topCmd) {
         reapplyOnWake = enabled;
@@ -83,89 +36,16 @@ public class RescreenService extends Service {
         if (topCmd != null) wakeTopCmd = topCmd;
     }
 
-    public static boolean isRunning() {
-        return running;
-    }
-
-    private static synchronized void ensureShell() throws Exception {
-        if (suProc != null) {
-            try {
-                suProc.exitValue();
-                closeShell();
-            } catch (IllegalThreadStateException alive) {
-                return;
-            }
-        }
-        suProc = new ProcessBuilder("su").redirectErrorStream(true).start();
-        suIn = new BufferedWriter(new OutputStreamWriter(suProc.getOutputStream()), 8192);
-        suOut = new BufferedReader(new InputStreamReader(suProc.getInputStream()), 4096);
-    }
-
-    private static synchronized void closeShell() {
-        try { if (suIn != null) suIn.close(); } catch (Exception ignored) {}
-        try { if (suOut != null) suOut.close(); } catch (Exception ignored) {}
-        try { if (suProc != null) suProc.destroy(); } catch (Exception ignored) {}
-        suIn = null;
-        suOut = null;
-        suProc = null;
-    }
-
-    public static String execRootSync(String cmd) {
-        if (ScriptBridge.scriptMode) {
-            // Non-root: hand plain DSI packet writes to the Run-Script-as-Root bridge.
-            String lines = ScriptBridge.toBridgeLines(cmd);
-            if (lines == null) return "This action needs a script in non-root mode";
-            return ScriptBridge.sendSync(lines);
-        }
-        final String marker = "__THOR_DONE_" + System.nanoTime() + "__";
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try {
-                ensureShell();
-                suIn.write(cmd);
-                suIn.write("\necho " + marker + ":$?\n");
-                suIn.flush();
-                StringBuilder out = new StringBuilder();
-                String line;
-                while ((line = suOut.readLine()) != null) {
-                    if (line.startsWith(marker + ":")) {
-                        int code = 0;
-                        try {
-                            code = Integer.parseInt(line.substring(marker.length() + 1).trim());
-                        } catch (NumberFormatException ignored) {}
-                        if (code == 0) return null;
-                        String msg = out.toString().trim();
-                        return "su exit " + code + (msg.isEmpty() ? "" : (": " + msg));
-                    }
-                    out.append(line).append('\n');
-                }
-                closeShell();
-            } catch (Exception e) {
-                closeShell();
-                if (attempt == 1) return e.getMessage();
-            }
-        }
-        return "Root shell failed";
-    }
-
-    public static void execRootAsync(final String cmd, final RootCallback cb) {
-        ROOT_EXEC.execute(() -> {
-            String err = execRootSync(cmd);
-            if (cb != null) cb.onDone(err);
-        });
-    }
-
     @Override
     public void onCreate() {
         super.onCreate();
         ScriptBridge.init(this);
-        // Activity preferences hold the execution mode; reload it in case only the service restarted.
-        android.content.SharedPreferences prefs = getSharedPreferences("MainActivity", MODE_PRIVATE);
-        ScriptBridge.scriptMode = prefs.getBoolean("script_mode", ScriptBridge.scriptMode);
+        // Android may have restarted only the service, without the app: load what it needs.
+        Prefs prefs = new Prefs(this);
+        ScriptBridge.scriptMode = prefs.scriptMode(ScriptBridge.scriptMode);
         if (wakeBottomCmd.isEmpty() && wakeTopCmd.isEmpty()) {
-            setWakeState(prefs.getBoolean("reapply_wake", true),
-                prefs.getString("wake_bottom_cmd", ""), prefs.getString("wake_top_cmd", ""));
+            setWakeState(prefs.reapplyOnWake(), prefs.wakeBottomCommand(), prefs.wakeTopCommand());
         }
-        running = true;
         createChannel();
         Notification notif = buildNotification();
         if (Build.VERSION.SDK_INT >= 34) {
@@ -179,54 +59,54 @@ public class RescreenService extends Service {
             public void onReceive(Context context, Intent intent) {
                 if (!reapplyOnWake) return;
                 if (!Intent.ACTION_SCREEN_ON.equals(intent.getAction())) return;
-                // A started bridge watches the panels itself and re-applies on wake
-                // (and after refresh-rate switches), so don't send everything twice.
-                if (ScriptBridge.bridgeStarted(context)) return;
+                final Context app = context.getApplicationContext();
                 // SCREEN_ON can arrive before the kernel finishes the panel's power-on commands,
                 // which would overwrite ours: wait, then apply.
-                ROOT_EXEC.execute(() -> {
+                RootShell.post(() -> {
+                    // A running bridge watches the panels itself and re-applies on wake (and after
+                    // refresh-rate switches), so don't send everything twice. It is frozen during
+                    // sleep, so wait for a fresh heartbeat instead of trusting its pid file.
+                    if (ScriptBridge.isAlive(app) || ScriptBridge.awaitHeartbeat(app, 3000)) return;
+                    if (ScriptBridge.scriptMode) return; // no other way in without the bridge
                     try { Thread.sleep(700); } catch (InterruptedException ignored) {}
                     String b = wakeBottomCmd;
                     String t = wakeTopCmd;
-                    if (b != null && !b.isEmpty()) execRootSync(b);
-                    if (t != null && !t.isEmpty()) execRootSync(t);
+                    if (b != null && !b.isEmpty()) RootShell.exec(b);
+                    if (t != null && !t.isEmpty()) RootShell.exec(t);
                 });
             }
         };
         registerReceiver(screenReceiver, new IntentFilter(Intent.ACTION_SCREEN_ON));
-
-        DisplayManager dm = getSystemService(DisplayManager.class);
-        if (dm != null) {
-            displayListener = new DisplayManager.DisplayListener() {
-                @Override public void onDisplayAdded(int displayId) {}
-                @Override public void onDisplayRemoved(int displayId) {}
-                @Override public void onDisplayChanged(int displayId) { reportHz(); }
-            };
-            dm.registerDisplayListener(displayListener, new Handler(Looper.getMainLooper()));
-        }
-        reportHz();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            if (!ScriptBridge.scriptMode) PanelControl.stopRootBridge(this);
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (intent != null && ACTION_BOOT.equals(intent.getAction())) applyAfterBoot();
         return START_STICKY;
+    }
+
+    /** Root mode: sends the last curves, then starts the bridge that keeps them there. */
+    private void applyAfterBoot() {
+        final String bottom = wakeBottomCmd, top = wakeTopCmd;
+        if (bottom.isEmpty() || top.isEmpty()) return; // the app has never been opened
+        String saved = new Prefs(this).curve60Command();
+        // Right after an update the 60 Hz curve has never been saved: use the factory one.
+        final String curve60 = saved.isEmpty() ? NativeLib.applyCommand(NativeLib.stockCurves(false), false, true) : saved;
+        RootShell.execAsync(bottom, null);
+        RootShell.execAsync(top, err ->
+            PanelControl.syncBridge(this, bottom + "; " + top, curve60, reapplyOnWake, true));
     }
 
     @Override
     public void onDestroy() {
-        running = false;
         if (screenReceiver != null) {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
             screenReceiver = null;
-        }
-        if (displayListener != null) {
-            DisplayManager dm = getSystemService(DisplayManager.class);
-            if (dm != null) dm.unregisterDisplayListener(displayListener);
-            displayListener = null;
         }
         super.onDestroy();
     }
@@ -259,7 +139,7 @@ public class RescreenService extends Service {
         return new Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Thor Rescreen Active")
             .setContentText(ScriptBridge.scriptMode
-                ? "Non-root mode: using Run Script as Root bridge"
+                ? "Non-root mode: using the bridge"
                 : "Persistent root DSI session ready")
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentIntent(openPi)

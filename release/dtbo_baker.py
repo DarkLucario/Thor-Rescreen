@@ -1,4 +1,9 @@
-"""Pure-Python FDT & Qualcomm DTBO patcher for CH13726A 120Hz gamma commands."""
+"""Pure-Python FDT & Qualcomm DTBO patcher for CH13726A 120Hz gamma commands.
+
+The app uses native/src/dtbo.rs. This copy exists so the desktop tuner needs nothing but Python;
+test_live_tuner.py checks that it refuses what the app refuses.
+"""
+import os
 import struct
 
 FDT_MAGIC = 0xD00DFEED
@@ -14,12 +19,51 @@ def _align4(n: int) -> int:
     return (n + 3) & ~3
 
 
+BYPASS_PROP = "qcom,mdss-dsi-bypass-ram-command"
+RAM_PROP = "qcom,mdss-dsi-ram-command"
+# Opens the CH13726A gamma page. AYN's own commands never do; Rescreen's always do.
+GAMMA_PAGE_PACKET = bytes([0x39, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0xF0, 0x52])
+
+
+def is_patched(dtbo: bytes) -> bool:
+    """True when the image already holds a Rescreen curve. Raises ValueError if it isn't a Thor DTBO."""
+    patch_dtbo_image(dtbo, b"", b"")
+    return GAMMA_PAGE_PACKET in dtbo
+
+
+def adopt_dump(dump_path: str, stock_path: str) -> None:
+    """Keeps a fresh copy of the partition as the stock backup, unless it is patched.
+
+    A patched copy is deleted and the existing backup stays. Raises ValueError without a usable one.
+    """
+    with open(dump_path, "rb") as f:
+        patched = is_patched(f.read())
+    if not patched:
+        os.replace(dump_path, stock_path)
+        return
+    os.remove(dump_path)
+    if not os.path.exists(stock_path):
+        raise ValueError("The device's DTBO is already patched and there is no stock backup to bake from")
+    with open(stock_path, "rb") as f:
+        if is_patched(f.read()):
+            raise ValueError("The saved stock backup is itself patched")
+
+
+def _u32s(buf: bytes, off: int, count: int) -> tuple:
+    if off < 0 or off + 4 * count > len(buf):
+        raise ValueError(f"Unexpected end of data at {hex(off)}")
+    return struct.unpack_from(f">{count}I", buf, off)
+
+
 def patch_fdt_bytes(dtb: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[bytes, int]:
     """Rebuild an FDT blob, replacing qcom,mdss-dsi-bypass-ram-command & ram-command inside ch13726a."""
     (magic, totalsize, off_struct, off_strings, off_rsv,
-     version, last_comp, boot_cpu, sz_strings, sz_struct) = struct.unpack(">10I", dtb[:40])
+     version, last_comp, boot_cpu, sz_strings, sz_struct) = _u32s(dtb, 0, 10)
     if magic != FDT_MAGIC:
         raise ValueError(f"Invalid FDT magic: {hex(magic)}")
+    if not (40 <= off_rsv <= off_struct and off_struct + sz_struct <= off_strings
+            and off_strings + sz_strings <= totalsize <= len(dtb)):
+        raise ValueError("Corrupt FDT header offsets")
 
     def get_str(off: int) -> str:
         end = dtb.find(b"\x00", off_strings + off)
@@ -34,7 +78,7 @@ def patch_fdt_bytes(dtb: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[byte
     replaced = 0
 
     while pos < end:
-        tok, = struct.unpack(">I", dtb[pos:pos + 4])
+        tok, = _u32s(dtb, pos, 1)
         pos += 4
         if tok == FDT_BEGIN_NODE:
             nul = dtb.find(b"\x00", pos)
@@ -49,19 +93,23 @@ def patch_fdt_bytes(dtb: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[byte
                 ch_depth = len(path)
         elif tok == FDT_END_NODE:
             out_struct += struct.pack(">I", FDT_END_NODE)
+            if not path:
+                raise ValueError("Corrupt FDT nodes")
             if in_ch13726a and len(path) == ch_depth:
                 in_ch13726a = False
             path.pop()
         elif tok == FDT_PROP:
-            plen, nameoff = struct.unpack(">II", dtb[pos:pos + 8])
+            plen, nameoff = _u32s(dtb, pos, 2)
             pos += 8
+            if pos + _align4(plen) > end or nameoff >= sz_strings:
+                raise ValueError("Corrupt FDT property")
             pval = dtb[pos:pos + plen]
             pos += _align4(plen)
             pname = get_str(nameoff)
-            if in_ch13726a and pname == "qcom,mdss-dsi-bypass-ram-command":
+            if in_ch13726a and pname == BYPASS_PROP:
                 pval = bypass_cmd
                 replaced += 1
-            elif in_ch13726a and pname == "qcom,mdss-dsi-ram-command":
+            elif in_ch13726a and pname == RAM_PROP:
                 pval = ram_cmd
                 replaced += 1
             out_struct += struct.pack(">III", FDT_PROP, len(pval), nameoff)
@@ -96,14 +144,18 @@ def patch_fdt_bytes(dtb: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[byte
 def patch_dtbo_image(dtbo: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[bytes, int]:
     """Patch all matching ch13726a DTB entries in a Qualcomm/Android DTBO image."""
     (magic, total_size, header_size, dt_entry_size, dt_entry_count,
-     dt_entries_offset, page_size, version) = struct.unpack(">8I", dtbo[:32])
+     dt_entries_offset, page_size, version) = _u32s(dtbo, 0, 8)
     if magic != DTBO_MAGIC:
         raise ValueError(f"Invalid DTBO magic: {hex(magic)}")
+    table_end = dt_entries_offset + dt_entry_count * dt_entry_size
+    if (dt_entry_size < 32 or not 32 <= header_size <= dt_entries_offset
+            or not table_end <= total_size <= len(dtbo)):
+        raise ValueError("Invalid DTBO entry layout")
 
     entries = []
     for i in range(dt_entry_count):
         off = dt_entries_offset + i * dt_entry_size
-        fields = list(struct.unpack(">8I", dtbo[off:off + 32]))
+        fields = list(_u32s(dtbo, off, 8))
         extra = dtbo[off + 32:off + dt_entry_size]
         entries.append((fields, extra))
 
@@ -111,6 +163,8 @@ def patch_dtbo_image(dtbo: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[by
     new_blobs = []
     for fields, _extra in entries:
         dt_size, dt_offset = fields[0], fields[1]
+        if dt_offset < table_end or dt_offset + dt_size > total_size:
+            raise ValueError("A DTB entry lies outside the DTBO image")
         blob = dtbo[dt_offset:dt_offset + dt_size]
         if b"ch13726a" in blob.lower():
             new_blob, rep = patch_fdt_bytes(blob, bypass_cmd, ram_cmd)
@@ -119,7 +173,10 @@ def patch_dtbo_image(dtbo: bytes, bypass_cmd: bytes, ram_cmd: bytes) -> tuple[by
         else:
             new_blobs.append(blob)
 
-    out_header_area_size = dt_entries_offset + dt_entry_count * dt_entry_size
+    if total_replaced < 2:
+        raise ValueError("Bottom panel commands not found; this DTBO can't be patched")
+
+    out_header_area_size = table_end
     cur_offset = out_header_area_size
     new_entry_bytes = bytearray()
     payload = bytearray()
